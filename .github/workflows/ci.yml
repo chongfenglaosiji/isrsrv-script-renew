@@ -102,11 +102,10 @@ jobs:
           ./docker/tests/smoke.sh "$IMAGE" 2>&1 | tee /tmp/smoke.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            # Re-emit the tail as annotations. Job logs need admin rights to
-            # download, but check-run annotations are readable from the public
-            # API, which makes a CI-only failure diagnosable without access to
-            # the repository settings.
-            tail -25 /tmp/smoke.log | sed 's/\x1b\[[0-9;]*m//g' | while IFS= read -r l; do
+            # Re-emit only the tail as annotations. Job logs need admin rights
+            # to download, and GitHub keeps just ten annotations per step, so
+            # the last few lines are what actually carries the failure.
+            tail -8 /tmp/smoke.log | sed 's/\x1b\[[0-9;]*m//g' | while IFS= read -r l; do
               echo "::error::SMOKE: ${l//%/%%}"
             done
             exit "$rc"

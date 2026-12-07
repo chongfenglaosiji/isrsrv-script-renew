@@ -20,7 +20,16 @@ PASS="smoketest123"
 
 fail() { printf '\033[31mFAIL\033[0m %s\n' "$*" >&2; exit 1; }
 ok()   { printf '\033[32m ok \033[0m %s\n' "$*"; }
-step() { printf '\n── %s\n' "$*"; }
+CURRENT_STEP="(startup)"
+step() { CURRENT_STEP="$*"; printf '\n── %s\n' "$*"; }
+
+# Announce where it died. GitHub keeps only the first ten annotations per step,
+# so a single explicit marker is more reliable than re-emitting the whole log.
+on_err() {
+	local rc=$?
+	printf '\033[31mFAILED at step: %s (exit %s)\033[0m\n' "$CURRENT_STEP" "$rc" >&2
+}
+trap on_err ERR
 
 cleanup() {
 	docker rm -f "$NAME" >/dev/null 2>&1 || true
