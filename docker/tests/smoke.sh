@@ -59,15 +59,16 @@ ok "py_compile + bash -n"
 
 step "start container (no game, no steam)"
 docker volume create "$VOL" >/dev/null
-# Pre-create the pieces the entrypoint would otherwise download, so the panel
-# comes up without touching Steam.
+# Create a server config so the config API has something real to serve, but
+# deliberately do NOT create IR.exe or the game-ready marker. That keeps the
+# entrypoint in its "waiting for the game files" state, so the container stays
+# up for the whole test. Creating them would make it try to launch the game,
+# the fake binary would exit immediately, and the container would take the
+# panel down with it -- which is exactly what made this test flaky in CI.
 docker run --rm --user 0:0 -v "$VOL:/srv/ir" --entrypoint bash "$IMG" -c '
   set -e
   CFG=/srv/ir/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift
-  mkdir -p /srv/ir/prefix/drive_c/Games/InterstellarRift/Build "$CFG" /srv/ir/.state
-  : > /srv/ir/prefix/drive_c/Games/InterstellarRift/Build/IR.exe
-  : > /srv/ir/.state/game-ready
-  # A minimal server config so the config API has something real to serve.
+  mkdir -p "$CFG" /srv/ir/.state
   cat > "$CFG/server_01.json" <<JSON
   {
       "ConfigVersion": 2,
@@ -80,26 +81,41 @@ JSON
   chown -R 1000:1000 /srv/ir
 '
 
+# STEAM_USER without STEAM_PASS and without a sentry file makes the install
+# guard fail immediately and offline, so the entrypoint waits for a panel login
+# instead of retrying Steam.
 docker run -d --name "$NAME" \
 	-v "$VOL:/srv/ir" \
 	-p "127.0.0.1:${PORT}:8080" \
 	-e ADMIN_PASSWORD="$PASS" \
-	-e SKIP_GAME_INSTALL=1 \
+	-e STEAM_USER=smoke \
 	-e WINETRICKS_PACKAGES= \
+	-e GAME_WAIT_TIMEOUT=600 \
 	-e STOP_TIMEOUT=15 \
 	"$IMG" >/dev/null
 
-# The panel is started before provisioning, so it should answer quickly even
-# though the game itself will not come up here.
+# The panel is started before provisioning, so it should answer quickly.
 code=""
-for _ in $(seq 1 60); do
+for _ in $(seq 1 90); do
 	code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
 		-u "admin:$PASS" "http://127.0.0.1:${PORT}/api/status" 2>/dev/null || true)
 	[ "$code" = "200" ] && break
 	sleep 1
 done
-[ "$code" = "200" ] || { docker logs "$NAME" 2>&1 | tail -30; fail "panel did not become ready (last code=$code)"; }
+if [ "$code" != "200" ]; then
+	echo "--- container logs ---"
+	docker logs "$NAME" 2>&1 | tail -40
+	echo "--- container state ---"
+	docker inspect "$NAME" --format 'status={{.State.Status}} exit={{.State.ExitCode}}' 2>/dev/null
+	fail "panel did not become ready (last HTTP code=${code:-none})"
+fi
 ok "panel ready on port $PORT"
+
+# The container must still be running with the panel: if the game had been
+# started, an immediate exit would have taken the panel down.
+[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = "true" ] \
+	|| fail "container exited while the test was running"
+ok "container still running (waiting for the game)"
 
 step "auth is enforced"
 [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/api/status")" = "401" ] \
