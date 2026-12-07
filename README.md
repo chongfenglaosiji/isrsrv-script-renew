@@ -21,6 +21,14 @@ Interstellar Rift 只有 Windows 版服务端,官方也不提供 Linux 支持。
 
 ## 快速开始
 
+**方式一:直接用预构建镜像**
+
+```bash
+docker pull 1768697959/interstellar-rift-server:1.0.0
+```
+
+**方式二:从源码构建**
+
 ```bash
 git clone <this-repo> && cd <repo>/docker
 cp .env.example .env
