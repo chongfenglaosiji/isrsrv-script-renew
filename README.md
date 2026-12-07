@@ -101,6 +101,49 @@ docker logs ir-server 2>&1 | tail -40                  # 下载失败时看这�
 - 性能测量方法(`profile/bench.sh`)
 - 已知的两个 Wine 兼容性硬性要求
 
+## 持续集成
+
+`.github/workflows/ci.yml` 有三个 job:
+
+| Job | 内容 |
+|---|---|
+| `lint` | ShellCheck、`bash -n`、`py_compile`、compose 校验、**密钥泄漏检查** |
+| `build` | 构建镜像 → 断言里面**没有游戏文件** → 跑冒烟测试 |
+| `publish` | 推送到 Docker Hub(仅默认分支和 tag,PR 不推) |
+
+冒烟测试(`docker/tests/smoke.sh`)本地也能跑:
+
+```bash
+./docker/tests/smoke.sh interstellar-rift-server:latest
+```
+
+它不需要游戏本体和 Steam 账号,验证的是我们自己的部分:面板能在无游戏时启动、认证被强制、
+两个 API 返回结构正确、路径穿越被拦、未知配置键被拒、容器能优雅停止。
+
+### 启用自动推送
+
+`publish` 需要两个仓库 secret,在 **Settings → Secrets and variables → Actions** 里加:
+
+| Secret | 值 |
+|---|---|
+| `DOCKERHUB_USERNAME` | `1768697959` |
+| `DOCKERHUB_TOKEN` | Docker Hub **Access Token**(Read & Write) |
+
+没配这两个 secret 时 `publish` 会**立刻失败并提示缺什么**,不会静默跳过。
+
+### tag 规则
+
+| 触发 | 产生的镜像 tag |
+|---|---|
+| push 到 `main` | `latest`、`sha-<7位>` |
+| 打 tag `v1.2.3` | `1.2.3`、`1.2`、`latest` |
+
+发版只需:
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
 ## 仓库结构
 
 ```
