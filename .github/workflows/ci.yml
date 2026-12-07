@@ -98,7 +98,19 @@ jobs:
       - name: Smoke test
         run: |
           chmod +x docker/tests/smoke.sh
-          ./docker/tests/smoke.sh "$IMAGE"
+          set +e
+          ./docker/tests/smoke.sh "$IMAGE" 2>&1 | tee /tmp/smoke.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            # Re-emit the tail as annotations. Job logs need admin rights to
+            # download, but check-run annotations are readable from the public
+            # API, which makes a CI-only failure diagnosable without access to
+            # the repository settings.
+            tail -25 /tmp/smoke.log | sed 's/\x1b\[[0-9;]*m//g' | while IFS= read -r l; do
+              echo "::error::SMOKE: ${l//%/%%}"
+            done
+            exit "$rc"
+          fi
 
   publish:
     name: Publish to Docker Hub
