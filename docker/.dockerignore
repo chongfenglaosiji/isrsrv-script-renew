@@ -1,0 +1,7 @@
+# Build context is this directory on purpose: the image needs no repo files.
+# That is the structural fix for the .deb that shipped the whole .git/ tree.
+*
+!Dockerfile
+!entrypoint.sh
+!admin.py
+!profile/ir-sample.sh

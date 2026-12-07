@@ -1,33 +1,85 @@
-# IsRSrv Script
+# Interstellar Rift Dedicated Server (Docker)
 
-Interstellar Rift dedicated server script for the Linux operating system. Coded to take full advantage of the wine compatibility layer software and Linux's systemd service management. Pre-built packages are available for Arch and Debian based distributions for easy installation. More details available on the project's wiki page.
+在 Linux 上用 **Docker + Wine** 跑 [Interstellar Rift](https://store.steampowered.com/app/363360/) 专用服务器。
+不需要 systemd、不需要在主机装任何依赖,一条 `docker compose up -d` 起服。
 
--------------------------
+> Run the Interstellar Rift dedicated server on Linux with Docker and Wine.
+> No systemd, no host-side packages, one `docker compose up -d`.
 
-Check the wiki for detailed instructions:
+---
 
-[IsRSrv Script Wiki](../../wikis)
+## 这是什么
 
--------------------------
+Interstellar Rift 只有 Windows 版服务端,官方也不提供 Linux 支持。
+这个项目把它封装成容器,并补上官方缺失的部分:
 
-Pre-built packages available for Arch and Debian based distributions:
+- **一键部署** —— 镜像里带 Wine、SteamCMD、.NET 运行时,主机只要 Docker
+- **内置管理面板** —— 状态、日志、服务器配置(200 项全中文)、备份下载
+- **网页登录 Steam** —— 首次下载在浏览器里完成,密码不落盘
+- **自动存档与备份** —— 定时存档 + 归档,可下载
+- **可复现的构建** —— 游戏文件不进仓库,`bake.sh` 从你自己的副本构建
 
-[Pre-built packages](built-packages)
+## 快速开始
 
--------------------------
+```bash
+git clone <this-repo> && cd <repo>/docker
+cp .env.example .env
+# 编辑 .env:填 STEAM_USER、ADMIN_PASSWORD
+docker compose up -d --build
+```
 
-# Support
+首次启动约 10–25 分钟(Wine 前缀 + winetricks + 下载游戏)。
+之后打开 `http://<主机IP>:8080` 用面板管理。
 
-For any problems you may be having, create a new thread in the appropriate support channel on my Discord server.
+**详细文档见 [docker/README.md](docker/README.md)**,包括:
 
-[![Discord](https://img.shields.io/discord/634022961162223658?color=green&label=Discord&logo=Discord)](https://discord.gg/adzYnwvYUj)
+- Steam 登录(含手机令牌)与下载
+- 面板各页签用法
+- 200 项服务器配置的中文说明
+- Wine 版本降级路线
+- 性能测量方法(`profile/bench.sh`)
+- 已知的两个 Wine 兼容性硬性要求
 
--------------------------
+## 仓库结构
 
-# Donation
+```
+docker/                 容器方案(当前维护)
+├── Dockerfile          Wine + SteamCMD + .NET + 管理面板
+├── docker-compose.yml  单容器编排
+├── entrypoint.sh       生命周期:装游戏、起服、存档、备份、优雅关服
+├── admin.py            管理面板(标准库单文件,无第三方依赖)
+├── bake.sh             把游戏烘进镜像(自包含部署)
+├── profile/            性能采样与基准测试
+└── README.md           完整文档
+docs/
+├── adr-0001-stay-on-wine.md   Wine 取舍决策记录(含实测数据)
+└── ssl-investigation.md       主服 SSL 问题的调查步骤
+```
 
-If this project helped you in any way, please consider donating.
+## 说明
 
-[![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/donate/?hosted_button_id=7DNGNW7TTXHFY)
+**这个游戏已经停止维护**(最后更新 2022 年),制作组 Split Polygon 表示不提供 Linux 支持、
+也没有计划提供模组支持。本项目的定位是在这种前提下,尽量让专用服务器还能稳定跑起来。
 
--------------------------
+服务端本体由 Steam 在运行时下载,**本仓库不包含任何游戏文件**。
+使用前你需要在 Steam 拥有 Interstellar Rift。
+
+## 关于旧版
+
+本仓库的前身是 [7thCore 的 IsRSrv-Script](https://github.com/7thCore) —— 一套基于 systemd +
+tmux 的 Bash 方案(2000+ 行)。它在裸机上验证过完整可用,本项目是在它的基础上重写为容器形态的。
+
+旧版的脚本与 systemd 单元已在本仓库移除,但**仍保留在 git 历史中**:
+
+```bash
+git log --all --diff-filter=D --name-only | grep isrsrv
+git show <commit>:isrsrv-script.bash
+```
+
+迁移到容器时遇到的问题与取舍写在 [docs/adr-0001-stay-on-wine.md](docs/adr-0001-stay-on-wine.md)。
+
+## 许可
+
+GPL-3.0,见 [LICENSE.md](LICENSE.md)。
+
+原项目版权归 7thCore 所有;本容器化重写沿用同一许可证。

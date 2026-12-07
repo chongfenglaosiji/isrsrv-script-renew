@@ -1,0 +1,17 @@
+# Normalise line endings in the repository.
+#
+# Without this, a Windows checkout (core.autocrlf) and a Linux checkout disagree
+# about every line, and `git status` shows 12 files as modified when nothing
+# actually changed. Shell scripts are the worst case: a CRLF shebang makes
+# `bash -n` fail with "$'{\r': command not found".
+* text=auto eol=lf
+
+# Binary artifacts must never be normalised.
+*.png binary
+*.jpg binary
+*.zip binary
+*.gz binary
+*.zst binary
+*.deb binary
+*.exe binary
+*.dll binary

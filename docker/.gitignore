@@ -1,0 +1,6 @@
+# Credentials live in .env, which must never be committed.
+.env
+*.log
+__pycache__/
+*.pyc
+.env.bak.*

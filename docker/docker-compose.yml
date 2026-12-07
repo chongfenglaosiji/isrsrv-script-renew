@@ -1,0 +1,97 @@
+# Interstellar Rift dedicated server.
+#
+#   docker compose up -d --build      first run (installs the game into the volume)
+#   docker logs -f ir-server          follow the game console
+#   docker compose run --rm ir update stop it, update it, start it again
+#   docker compose down               stop
+#
+# UDP 8905 is the game's default server port (see the project wiki), not a guess.
+
+name: interstellar-rift
+
+services:
+  ir:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # Explicit: the baked stage needs a game directory that compose cannot
+      # supply. Use ./bake.sh for that variant.
+      target: runtime
+      args:
+        PUID: "${PUID:-1000}"
+        PGID: "${PGID:-1000}"
+        # Fall back to an older Wine here if IR.exe will not start; see README.
+        BASE_IMAGE: "${BASE_IMAGE:-debian:trixie-slim}"
+        # Pin an exact Wine build inside that base, e.g.
+        #   WINE_PACKAGES: "wine=10.0~repack-6 wine64=10.0~repack-6 wine32:i386=10.0~repack-6"
+        WINE_PACKAGES: "${WINE_PACKAGES:-wine wine64 wine32:i386}"
+    image: interstellar-rift-server:latest
+    container_name: ir-server
+
+    environment:
+      SERVER_ID: "${SERVER_ID:-01}"
+      TZ: "${TZ:-Asia/Hong_Kong}"
+
+      # App 363360 is the retail Game package (it has an EULA), not an
+      # anonymously downloadable dedicated-server app, so downloading it
+      # requires an account that owns Interstellar Rift. Put these in .env
+      # (compose reads it automatically) -- never bake them into the image.
+      STEAM_USER: "${STEAM_USER:-}"
+      STEAM_PASS: "${STEAM_PASS:-}"
+
+      # Wine tuning -- this is where the cheap performance wins are.
+      WINE_SYNC: "${WINE_SYNC:-fsync}"     # fsync | esync | none
+      WINEDEBUG: "${WINEDEBUG:--all}"
+
+      # Lifecycle.
+      QUIT_GRACE_SECONDS: "${QUIT_GRACE_SECONDS:-30}"
+      UPDATE_ON_START: "${UPDATE_ON_START:-0}"
+
+      # Under Wine the master-server SSL does not work; -nossl is what makes the
+      # server list register. See docs/ssl-investigation.md before changing it.
+      IR_NOSSL: "${IR_NOSSL:-1}"
+
+      # Optional periodic maintenance (0 disables). A save is cheap; a backup
+      # forces one first so the archive is consistent.
+      SAVE_INTERVAL_SECONDS: "${SAVE_INTERVAL_SECONDS:-900}"
+      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-3600}"
+      BACKUP_RETENTION_DAYS: "${BACKUP_RETENTION_DAYS:-7}"
+
+      # The prefix recipe the old wrapper used on this game. Set to an empty
+      # string for a much faster first boot if the server runs without it.
+      WINETRICKS_PACKAGES: "${WINETRICKS_PACKAGES:-corefonts vcrun2012 dotnet48}"
+
+      # Read-only admin panel (status / logs / config / backups), served from
+      # this container on ADMIN_PORT. Leave ADMIN_PASSWORD empty to disable it.
+      ADMIN_USER: "${ADMIN_USER:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      ADMIN_BIND: "${ADMIN_BIND:-0.0.0.0}"
+      ADMIN_PORT: "${ADMIN_PORT:-8080}"
+
+    volumes:
+      - ir-data:/srv/ir
+      # Or take over an existing bare-metal install instead of a named volume:
+      # - /srv/isrsrv:/srv/ir
+
+    ports:
+      - "${GAME_PORT:-8905}:8905/udp"
+      # Read-only admin panel, served from this same container. LAN-reachable
+      # by default; set ADMIN_BIND=127.0.0.1 to keep it on the host only.
+      # It stays disabled (and unbound) while ADMIN_PASSWORD is empty.
+      - "${ADMIN_BIND:-0.0.0.0}:${ADMIN_PORT:-8080}:8080"
+
+    ulimits:
+      # esync/fsync need headroom; Wine silently degrades without it.
+      nofile:
+        soft: 65535
+        hard: 65535
+
+    # Wine + Unity need well over Docker's 10s default to save and exit cleanly.
+    stop_grace_period: 200s
+
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+
+volumes:
+  ir-data:
