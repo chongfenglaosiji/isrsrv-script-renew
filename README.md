@@ -154,7 +154,9 @@ docker/                 容器方案(当前维护)
 ├── admin.py            管理面板(标准库单文件,无第三方依赖)
 ├── bake.sh             把游戏烘进镜像(自包含部署)
 ├── profile/            性能采样与基准测试
+├── tests/smoke.sh      CI 用的冒烟测试(本地也能跑)
 └── README.md           完整文档
+.github/workflows/ci.yml  lint + build + 发布到 Docker Hub
 docs/
 ├── adr-0001-stay-on-wine.md   Wine 取舍决策记录(含实测数据)
 └── ssl-investigation.md       主服 SSL 问题的调查步骤
