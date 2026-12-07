@@ -39,7 +39,60 @@ docker compose up -d --build
 首次启动约 10–25 分钟(Wine 前缀 + winetricks + 下载游戏)。
 之后打开 `http://<主机IP>:8080` 用面板管理。
 
-**详细文档见 [docker/README.md](docker/README.md)**,包括:
+### 只从镜像运行(不克隆仓库)
+
+如果不想碰源码,一条 `docker run` 就够:
+
+```bash
+docker volume create ir-data
+
+docker run -d --name ir-server \
+  --restart unless-stopped \
+  -p 8905:8905/udp \
+  -p 8080:8080/tcp \
+  -v ir-data:/srv/ir \
+  --ulimit nofile=65535:65535 \
+  --stop-timeout 200 \
+  -e TZ=Asia/Hong_Kong \
+  -e SERVER_ID=01 \
+  -e ADMIN_PASSWORD='换成你自己的强密码' \
+  -e SAVE_INTERVAL_SECONDS=900 \
+  -e BACKUP_INTERVAL_SECONDS=3600 \
+  1768697959/interstellar-rift-server:1.0.0
+```
+
+参数说明:
+
+| 参数 | 作用 |
+|---|---|
+| `-p 8905:8905/udp` | 游戏端口,必须映射 UDP |
+| `-p 8080:8080/tcp` | 管理面板。只想本机访问就改成 `-p 127.0.0.1:8080:8080` |
+| `-v ir-data:/srv/ir` | **唯一有状态的地方**,删掉它游戏和存档就没了 |
+| `--ulimit nofile=65535` | Wine 的同步原语需要足够文件描述符 |
+| `--stop-timeout 200` | 给游戏留足存档与退出的时间,默认 10 秒会被强杀 |
+| `ADMIN_PASSWORD` | 面板密码。**留空则面板不启动**,这是有意的 fail-closed 设计 |
+
+**首次启动的流程:**
+
+1. 容器起来后面板立刻可用(`http://<主机IP>:8080`)
+2. 入口会先尝试匿名下载 Steam → 必然失败(该 appid 是带 EULA 的游戏本体),约 10 秒
+3. 然后停在"等待游戏文件"状态(默认 30 分钟)
+4. 你打开面板 → **下载** 页签 → 填 Steam 账号密码 → **立刻去手机批准**
+5. 下载完成后自动继续启动服务端
+
+所以**不需要把 Steam 密码写进任何地方**,面板里用完即弃。
+
+常用操作:
+
+```bash
+docker logs -f ir-server                              # 看服务端日志
+docker exec -it ir-server ir-entrypoint.sh console     # 进游戏控制台
+docker logs ir-server 2>&1 | tail -40                  # 下载失败时看这里
+```
+
+## 详细文档
+
+**完整文档见 [docker/README.md](docker/README.md)**,包括:
 
 - Steam 登录(含手机令牌)与下载
 - 面板各页签用法
