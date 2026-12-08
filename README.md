@@ -120,6 +120,11 @@ docker logs ir-server 2>&1 | tail -40                  # 下载失败时看这�
 它不需要游戏本体和 Steam 账号,验证的是我们自己的部分:面板能在无游戏时启动、认证被强制、
 两个 API 返回结构正确、路径穿越被拦、未知配置键被拒、容器能优雅停止。
 
+测试用的是 `ir-entrypoint.sh panel` 模式(只跑面板、不碰 Wine),因为 **GitHub 的 runner 上
+`wineboot` 起不来** —— Wine 需要 runner 的沙箱没有提供的内核特性。这意味着 CI **不验证**
+Wine 前缀的创建和游戏启动,那部分只能在真实 Docker 主机上验证。这也是为什么 `panel` 这个
+子命令值得单独存在:安装坏了的时候,它仍然能给你一个只读面板去看日志。
+
 ### 启用自动推送
 
 `publish` 需要两个仓库 secret,在 **Settings → Secrets and variables → Actions** 里加:
