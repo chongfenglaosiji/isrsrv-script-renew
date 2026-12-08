@@ -25,7 +25,11 @@ services:
         # Pin an exact Wine build inside that base, e.g.
         #   WINE_PACKAGES: "wine=10.0~repack-6 wine64=10.0~repack-6 wine32:i386=10.0~repack-6"
         WINE_PACKAGES: "${WINE_PACKAGES:-wine wine64 wine32:i386}"
-    image: interstellar-rift-server:latest
+    # Default: build the image locally. To run the image that CI publishes
+    # instead, set IR_IMAGE and skip the build:
+    #   IR_IMAGE=1768697959/interstellar-rift-server:latest \
+    #     docker compose up -d --no-build
+    image: ${IR_IMAGE:-interstellar-rift-server:latest}
     container_name: ir-server
 
     environment:
