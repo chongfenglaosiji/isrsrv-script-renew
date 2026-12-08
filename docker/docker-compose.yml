@@ -69,9 +69,21 @@ services:
       ADMIN_PORT: "${ADMIN_PORT:-8080}"
 
     volumes:
-      - ir-data:/srv/ir
-      # Or take over an existing bare-metal install instead of a named volume:
-      # - /srv/isrsrv:/srv/ir
+      # The game and its saves live on a plain host directory, not a Docker
+      # volume: they survive a container rebuild, and you can see, copy and back
+      # them up without going through Docker.
+      #
+      # It has to be on the Linux filesystem. /mnt/c and /mnt/e are served over
+      # 9p and measured 4.7x slower for the small file operations Wine performs
+      # constantly -- saves and the log would crawl.
+      #
+      # It is still visible from Windows at
+      #   \\wsl$\Debian\home\docker\ir-data
+      #
+      # Set IR_DATA in .env to point somewhere else. To go back to a
+      # Docker-managed volume, replace this line with `- ir-data:/srv/ir`
+      # (the volume is still declared at the bottom of this file).
+      - ${IR_DATA:-/home/docker/ir-data}:/srv/ir
 
     ports:
       - "${GAME_PORT:-8905}:8905/udp"
@@ -93,5 +105,8 @@ services:
     stdin_open: true
     tty: true
 
+# Only used if you switch the service back to `- ir-data:/srv/ir` above.
+# Keeping it declared is harmless: an existing volume keeps its contents across
+# `docker compose down` and container rebuilds.
 volumes:
   ir-data:

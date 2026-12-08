@@ -21,9 +21,14 @@
 
 必须提供**拥有该游戏的 Steam 账号**。凭据放在 `docker/.env`(已在 `.gitignore` 里),不要写进镜像。首次登录后 steamcmd 会在卷内 `home/.steam` 留下 sentry 文件,之后不用重复过 Steam Guard。
 
-## 卷布局
+## 数据布局
 
-一个有状态卷 `ir-data` → `/srv/ir`:
+一个有状态的宿主目录(`$IR_DATA`,默认 `/home/docker/ir-data`)→ `/srv/ir`。
+用绑定目录而不是命名卷:重建容器、换镜像、`compose down` 都不影响它,不用重新下载 4.7 GB
+的游戏本体,而且可以直接备份、从 Windows 的 `\\wsl$\Debian\home\docker\ir-data` 浏览。
+
+**不要放在 `/mnt/c` 或 `/mnt/e`**:那是 9p 挂载,实测小文件操作比 ext4 慢 4.7 倍
+(2000 次创建+stat:1970 ms vs 9169 ms),而 Wine 全是小文件操作。
 
 ```
 /srv/ir/

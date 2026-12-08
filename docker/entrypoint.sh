@@ -93,6 +93,8 @@ ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_BIND="${ADMIN_BIND:-0.0.0.0}"
 ADMIN_PORT="${ADMIN_PORT:-8080}"
+# Empty for a normal server; "1" only for `panel`, which must not drive a server.
+PANEL_READONLY="${PANEL_READONLY:-}"
 PANEL_PID=""
 # How long to sit in "waiting for the game files" while the operator logs in
 # through the panel. 30 minutes is enough for a phone approval plus a download.
@@ -729,7 +731,7 @@ cmd_panel() {
 	# Observation only. A panel container given the same volume as a live server
 	# shares its tmux socket, and without this it could type into that server's
 	# console or restart it -- which is not what "look at the logs" means.
-	[ -n "${PANEL_READONLY:-}" ] || PANEL_READONLY=1
+	PANEL_READONLY=1
 	export PANEL_READONLY
 	start_admin_panel
 	log "panel-only mode (read-only): no server is running here, control actions are disabled"

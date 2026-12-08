@@ -103,8 +103,8 @@ services:
     stop_grace_period: 200s
     restart: unless-stopped
 
-volumes:
-  ir-data:
+    volumes:
+      - /home/docker/ir-data:/srv/ir   # 游戏 + 存档,唯一有状态的地方
 ```
 
 每一段为什么这么写:
@@ -112,7 +112,7 @@ volumes:
 | 配置 | 原因 |
 |---|---|
 | `target: runtime` | Dockerfile 里有第三个 `baked` 阶段需要本地游戏目录;不指定的话普通构建会失败 |
-| `volumes: ir-data:/srv/ir` | **删掉这个卷 = 丢游戏和存档**。其余都可重建 |
+| `volumes: /home/docker/ir-data:/srv/ir` | **唯一有状态的地方**,删掉它就丢游戏和存档。见下方「数据放哪」 |
 | `-p 8905:8905/udp` | 必须是 **UDP**,写成 TCP 客户端连不上 |
 | `-p 0.0.0.0:8080:8080` | 面板默认对局域网开放。改 `127.0.0.1` 变成只有本机能访问 |
 | `ulimits.nofile: 65535` | Wine 的同步原语需要足够文件描述符,不够会**静默降级**变慢 |
@@ -120,6 +120,34 @@ volumes:
 | `restart: unless-stopped` | 崩溃自动拉起;你手动停的不受影响 |
 | `BASE_IMAGE` / `WINE_PACKAGES` | 万一 `IR.exe` 在某个 Wine 版本起不来,改这两个就能降级,不用改代码 |
 | `IR_NOSSL: 1` | Wine 下主服 SSL 不通,`-nossl` 是让服务器列表能注册的开关 |
+
+### 数据放哪(游戏本体与存档)
+
+默认挂到 `/home/docker/ir-data`(可用 `.env` 里的 `IR_DATA` 改)。里面是:
+
+```
+ir-data/
+├── prefix/drive_c/Games/InterstellarRift/      游戏本体,4.7 GB
+├── prefix/drive_c/users/ir/AppData/Roaming/
+│   └── InterstellarRift/                       存档:server_01/、userdb_01/
+├── backups/                                    每小时归档
+└── logs/console.log                            游戏控制台
+```
+
+**为什么用绑定目录而不是 Docker 卷:**
+
+- 重建容器、`compose down`、换镜像都不影响它 —— **不用重新下载 4.7 GB**
+- 能直接看到、复制、备份,不经过 Docker
+- Windows 上可以打开 `\\wsl$\Debian\home\docker\ir-data` 浏览
+
+**但绝不能放在 `/mnt/c` 或 `/mnt/e`。** 这两个是 9p 挂载,实测小文件操作比 WSL 的
+ext4 慢 **4.7 倍**(2000 次创建+stat:ext4 1970 ms,`/mnt/e` 9169 ms)。Wine 恰恰是
+海量小文件操作 —— 放过去会让存档和加载明显变卡。
+
+想用 Docker 命名卷的话,把 compose 里那行换成 `- ir-data:/srv/ir` 即可(卷在文件底部已声明)。
+
+**游戏本体可以重新下载,存档不能。** 所以真正该备份的是 `AppData/Roaming/InterstellarRift`
+和 `backups/`:
 
 ### 第 3 步:启动
 
@@ -160,13 +188,13 @@ docker compose run --rm ir update      # 更新游戏
 如果不想碰源码,一条 `docker run` 就够:
 
 ```bash
-docker volume create ir-data
+mkdir -p ~/ir-data
 
 docker run -d --name ir-server \
   --restart unless-stopped \
   -p 8905:8905/udp \
   -p 8080:8080/tcp \
-  -v ir-data:/srv/ir \
+  -v ~/ir-data:/srv/ir \
   --ulimit nofile=65535:65535 \
   --stop-timeout 200 \
   -e TZ=Asia/Hong_Kong \
@@ -183,7 +211,7 @@ docker run -d --name ir-server \
 |---|---|
 | `-p 8905:8905/udp` | 游戏端口,必须映射 UDP |
 | `-p 8080:8080/tcp` | 管理面板。只想本机访问就改成 `-p 127.0.0.1:8080:8080` |
-| `-v ir-data:/srv/ir` | **唯一有状态的地方**,删掉它游戏和存档就没了 |
+| `-v ~/ir-data:/srv/ir` | **唯一有状态的地方**,删掉它游戏和存档就没了。**不要放 `/mnt/c`、`/mnt/e`**,见上文「数据放哪」 |
 | `--ulimit nofile=65535` | Wine 的同步原语需要足够文件描述符 |
 | `--stop-timeout 200` | 给游戏留足存档与退出的时间,默认 10 秒会被强杀 |
 | `ADMIN_PASSWORD` | 面板密码。**留空则面板不启动**,这是有意的 fail-closed 设计 |
