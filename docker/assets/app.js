@@ -173,6 +173,16 @@ createApp({
       else server.pending[it.name] = value;
     };
 
+    // The inputs bind to this, not to it.value. With a one-way :value binding the
+    // DOM edit lived only in the DOM, and any re-render (the status poll runs
+    // every 5 seconds) patched the box back to the stored value -- the field
+    // visibly snapped back while typing.
+    const valueOf = (it) => (
+      Object.prototype.hasOwnProperty.call(server.pending, it.name)
+        ? server.pending[it.name]
+        : it.value
+    );
+
     const isDirty = (it) => Object.prototype.hasOwnProperty.call(server.pending, it.name);
 
     const resetPending = () => { server.pending = {}; };
@@ -430,7 +440,7 @@ createApp({
       toasts, fmtBytes, fmtTime, fmtAge,
       saveText, memoryText, readonly,
       con, sendCommand, restartServer, consoleText,
-      server, loadServer, groupedItems, matches, setField, isDirty,
+      server, loadServer, groupedItems, matches, setField, isDirty, valueOf,
       pendingCount, resetPending, saveServer,
       cfgFiles, loadConfigFiles, pickConfig, saveConfigFile,
       logs, pickLog,
@@ -512,7 +522,10 @@ createApp({
           {{ con.restarting ? '重启中…' : '重启服务端' }}
         </button>
         <span class="muted" v-if="readonly">只读模式:此面板不能控制服务端</span>
-        <span class="muted" v-else>会先存档,再由容器策略拉起;面板会短暂断开</span>
+        <span class="muted" v-else-if="status && status.restarting">
+          <span class="spinner"></span> 正在重启(存档退出中)
+        </span>
+        <span class="muted" v-else>只重启游戏进程;面板和容器保持运行</span>
       </div>
 
       <div class="card" v-if="status && status.config_dir">
@@ -567,13 +580,15 @@ createApp({
                 <div class="desc" v-if="it.desc">{{ it.desc }}</div>
               </div>
               <div class="ctrl">
-                <input v-if="it.type==='bool'" type="checkbox" :checked="it.value"
+                <input v-if="it.type==='bool'" type="checkbox" :data-n="it.name" :checked="valueOf(it)"
                        :disabled="it.ro" @change="setField(it, $event.target.checked)">
-                <input v-else-if="it.type==='int'" type="number" step="1" :value="it.value"
-                       :disabled="it.ro" @input="setField(it, parseInt($event.target.value, 10))">
-                <input v-else-if="it.type==='float'" type="number" step="any" :value="it.value"
-                       :disabled="it.ro" @input="setField(it, parseFloat($event.target.value))">
-                <input v-else-if="it.type==='str'" type="text" :value="it.value"
+                <input v-else-if="it.type==='int'" type="number" step="1" :data-n="it.name" :value="valueOf(it)"
+                       :disabled="it.ro"
+                       @input="setField(it, $event.target.value === '' ? it.value : parseInt($event.target.value, 10))">
+                <input v-else-if="it.type==='float'" type="number" step="any" :data-n="it.name" :value="valueOf(it)"
+                       :disabled="it.ro"
+                       @input="setField(it, $event.target.value === '' ? it.value : parseFloat($event.target.value))">
+                <input v-else-if="it.type==='str'" type="text" :data-n="it.name" :value="valueOf(it)"
                        :disabled="it.ro" @input="setField(it, $event.target.value)">
                 <span v-else class="ro">复杂结构 — 到「配置文件」页签修改</span>
               </div>

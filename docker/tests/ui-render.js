@@ -121,6 +121,36 @@ setTimeout(() => {
     console.error("\nIf #app is empty, the template failed to compile.");
     process.exit(1);
   }
-  console.log("\nUI RENDER OK (" + html.length + " bytes)");
-  process.exit(0);
+
+  /* --- typing in a config field must survive a re-render -----------------
+   * The status poll re-renders every 5 seconds. A one-way :value binding used
+   * to snap the field back to the stored value while the user was typing. */
+  const tabBtn = Array.from(doc.querySelectorAll(".tabs button"))
+    .find(b => b.textContent.trim() === "服务器配置");
+  tabBtn.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+
+  setTimeout(() => {
+    const field = doc.querySelector('input[data-n="MaxPlayers"]');
+    if (!field) {
+      console.error("  FAIL  config field for MaxPlayers was not rendered");
+      process.exit(1);
+    }
+    field.value = "99";
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const afterType = field.value;
+
+    // Wait out one full status-poll cycle so a re-render definitely happens.
+    setTimeout(() => {
+      const still = doc.querySelector('input[data-n="MaxPlayers"]');
+      const ok = still && still.value === "99";
+      console.log((ok ? "  ok   " : "  FAIL ") + "typed value survives a re-render (typed=" +
+                  afterType + ", now=" + (still && still.value) + ")");
+      if (!ok) {
+        console.error("\nThe field reverted: bind to a draft value, not :value=\"it.value\".");
+        process.exit(1);
+      }
+      console.log("\nUI RENDER OK (" + doc.body.innerHTML.length + " bytes)");
+      process.exit(0);
+    }, 6000);
+  }, 600);
 }, 1500);

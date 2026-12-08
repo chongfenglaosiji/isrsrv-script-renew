@@ -777,6 +777,7 @@ class Handler(BaseHTTPRequestHandler):
             "backups": backups,
             "console_lines": CONSOLE_TAIL_LINES,
             "restartable": running and not READONLY,
+            "restarting": os.path.isfile(os.path.join(STATE_DIR, "restart-requested")),
             "readonly": READONLY,
             "now": int(time.time()),
         })
@@ -918,10 +919,11 @@ class Handler(BaseHTTPRequestHandler):
         json_response(self, {"ok": True, "command": command})
 
     def api_restart(self):
-        """Graceful restart.
-        The game quits, the supervising entrypoint exits non-zero and Docker's
-        restart policy brings the container back. The panel goes down with it,
-        so the response is sent before the quit takes effect.
+        """Restart the game in place.
+
+        The marker tells the supervising entrypoint to start a new session
+        instead of exiting, so the container, this panel and the save/backup
+        loops all keep running and no restart policy is involved.
         """
         if READONLY:
             return json_response(
@@ -939,16 +941,30 @@ class Handler(BaseHTTPRequestHandler):
         if not tmux_session_alive():
             return json_response(self, {"error": "no running server session"}, 409)
 
+        # Write the marker *before* quitting: if the order were reversed the
+        # game could exit first and the supervisor would treat it as a crash.
+        marker = os.path.join(STATE_DIR, "restart-requested")
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(marker, "w") as fh:
+                fh.write("%d\n" % int(time.time()))
+        except OSError as exc:
+            return json_response(self, {"error": "cannot request restart: %s" % exc}, 500)
+
         msg = "Server restarting in %d seconds!" % grace
         ok, err = console_send("quittimer %d %s" % (grace, msg))
         if not ok:
+            try:
+                os.unlink(marker)
+            except OSError:
+                pass
             return json_response(self, {"error": err}, 409)
-        sys.stderr.write("restart requested (grace %ds)\n" % grace)
+
+        sys.stderr.write("restart requested (grace %ds, in place)\n" % grace)
         json_response(self, {
             "ok": True,
             "grace": grace,
-            "note": "服务端会在 %d 秒后退出并由容器策略自动重启。"
-                    "如果容器不是 restart: unless-stopped,它不会自己回来。" % grace,
+            "note": "服务端会在 %d 秒后存档退出并原地重启;面板和容器不受影响。" % grace,
         })
 
     # --- server_<id>.json editor ------------------------------------------

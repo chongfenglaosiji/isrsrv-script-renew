@@ -534,6 +534,25 @@ check_stop() {
 	exit 0
 }
 
+# --- in-place restart ------------------------------------------------------
+# The panel drops this marker and then quits the game. A marker older than
+# RESTART_MARKER_TTL is ignored, so a game that crashed on its own cannot be
+# mistaken for a requested restart.
+RESTART_MARKER="$STATE_DIR/restart-requested"
+RESTART_MARKER_TTL="${RESTART_MARKER_TTL:-300}"
+
+restart_requested() {
+	[ -f "$RESTART_MARKER" ] || return 1
+	local now mtime
+	now=$(date +%s)
+	mtime=$(date -r "$RESTART_MARKER" +%s 2>/dev/null || echo 0)
+	[ $(( now - mtime )) -le "$RESTART_MARKER_TTL" ]
+}
+
+clear_restart_request() {
+	rm -f "$RESTART_MARKER" 2>/dev/null || true
+}
+
 request_stop() {
 	[ "$STOP_REQUESTED" = "1" ] && return 0
 	STOP_REQUESTED=1
@@ -650,6 +669,17 @@ cmd_run() {
 	while true; do
 		if ! session_alive; then
 			[ "$STOP_REQUESTED" = "1" ] && break
+
+			# A restart asked for through the panel restarts the *game*, not the
+			# container: the panel, the save/backup loops and this supervisor all
+			# stay up, and no restart policy is needed.
+			if restart_requested; then
+				clear_restart_request
+				log "restart requested; starting the server again in place"
+				start_server || { warn "restart failed"; crashed=1; break; }
+				continue
+			fi
+
 			# No remain-on-exit: the session is gone because the game exited.
 			crashed=1
 			warn "server session ended unexpectedly"
