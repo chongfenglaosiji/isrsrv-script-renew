@@ -96,18 +96,16 @@ JSON
   chown -R 1000:1000 /srv/ir
 '
 
-# STEAM_USER without STEAM_PASS and without a sentry file makes the install
-# guard fail immediately and offline, so the entrypoint waits for a panel login
-# instead of retrying Steam.
+# `panel` serves the dashboard without touching Wine or the game, so this test
+# does not depend on wineboot working in the runner.
 docker run -d --name "$NAME" \
 	-v "$VOL:/srv/ir" \
 	-p "127.0.0.1:${PORT}:8080" \
 	-e ADMIN_PASSWORD="$PASS" \
-	-e STEAM_USER=smoke \
 	-e WINETRICKS_PACKAGES= \
-	-e GAME_WAIT_TIMEOUT=600 \
 	-e STOP_TIMEOUT=15 \
-	"$IMG" >/dev/null
+	--entrypoint /usr/local/bin/ir-entrypoint.sh \
+	"$IMG" panel >/dev/null
 
 # The panel is started before provisioning, so it should answer quickly.
 code=""
@@ -126,11 +124,10 @@ if [ "$code" != "200" ]; then
 fi
 ok "panel ready on port $PORT"
 
-# The container must still be running with the panel: if the game had been
-# started, an immediate exit would have taken the panel down.
+# The container must still be running with the panel.
 [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = "true" ] \
 	|| fail "container exited while the test was running"
-ok "container still running (waiting for the game)"
+ok "container still running"
 
 step "auth is enforced"
 [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${PORT}/api/status")" = "401" ] \

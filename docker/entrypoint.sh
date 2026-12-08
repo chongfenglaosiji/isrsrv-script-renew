@@ -193,9 +193,16 @@ provision_prefix() {
 
 	if [ ! -f "$WINEPREFIX/system.reg" ]; then
 		log "initialising Wine prefix at $WINEPREFIX ($WINEARCH)"
+		# Keep wineboot's output: discarding it once turned a diagnosable failure
+		# into "wineboot failed" with no reason. It goes to the state dir so it
+		# survives the container and is visible through the admin panel.
+		local bootlog="$STATE_DIR/wineboot.log"
 		# mscoree=d keeps wineboot from trying to install Mono mid-boot.
-		WINEDLLOVERRIDES="mscoree=d" wineboot --init /nogui >/dev/null 2>&1 ||
-			die "wineboot failed; check that wine is installed in the image"
+		if ! WINEDLLOVERRIDES="mscoree=d" wineboot --init /nogui >"$bootlog" 2>&1; then
+			warn "wineboot failed; last lines of $bootlog:"
+			tail -n 15 "$bootlog" 2>/dev/null | while IFS= read -r line; do warn "  $line"; done
+			die "wineboot failed; see $bootlog"
+		fi
 		# Give wineserver a moment to flush its registry files, but never hang
 		# the boot on a lingering process.
 		timeout 60 wineserver -w 2>/dev/null || true
@@ -680,6 +687,19 @@ cmd_console() {
 
 cmd_shell()  { exec /bin/bash -l; }
 
+# Serve only the read-only admin panel. Useful in two situations: reading the
+# logs and config of an install whose Wine prefix is broken, and letting CI
+# exercise the panel without needing a working Wine or the game.
+cmd_panel() {
+	[ -n "$ADMIN_PASSWORD" ] ||
+		die "the panel needs ADMIN_PASSWORD; without one it would be an open dashboard"
+	preflight
+	start_admin_panel
+	log "panel-only mode: no server is running; use the logs and config tabs"
+	trap 'exit 0' TERM INT
+	while true; do sleep 3600; done
+}
+
 # Interactive first login. The password and any Steam Guard code are typed by
 # the operator into this terminal and are never part of the image, the compose
 # file, or the environment. What survives is only the resulting sentry file in
@@ -734,6 +754,8 @@ usage() {
 	  backup     one save + one archive into \$IR_HOME/backups
 	  console    attach to the running tmux console
 	  shell      interactive shell
+	  panel      serve only the admin panel (no Wine, no server) -- for
+	             inspecting a broken install or an install in progress
 	  provision  create the wine prefix and run winetricks, then exit
 	  health     exit 0 while the server session is alive
 	  version    print component versions
@@ -754,6 +776,7 @@ case "$command" in
 	backup)    drop_privileges backup;    cmd_backup ;;
 	console)   cmd_console ;;
 	shell)     cmd_shell ;;
+	panel)     drop_privileges panel;     cmd_panel ;;
 	provision) drop_privileges provision; preflight; provision_prefix; provision_winetricks ;;
 	health)    cmd_health ;;
 	version)   cmd_version ;;
