@@ -132,7 +132,7 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Publish skipped::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN are not set, so the image was not pushed. See README > 持续集成."
+            echo "::warning title=Publish skipped::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN are not set, so the image was not pushed. Add them under Settings > Secrets and variables > Actions."
           fi
 
       - if: steps.gate.outputs.ready == 'true'

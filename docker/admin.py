@@ -504,15 +504,6 @@ def json_response(handler, obj, code=200):
     handler.wfile.write(body)
 
 
-def text_response(handler, text, code=200, ctype="text/plain; charset=utf-8"):
-    body = text.encode("utf-8")
-    handler.send_response(code)
-    handler.send_header("Content-Type", ctype)
-    handler.send_header("Content-Length", str(len(body)))
-    handler.end_headers()
-    handler.wfile.write(body)
-
-
 # ---------------------------------------------------------------------------
 # Request handler
 # ---------------------------------------------------------------------------
@@ -554,8 +545,10 @@ class Handler(BaseHTTPRequestHandler):
         path, qs = u.path, parse_qs(u.query)
 
         try:
-            if path == "/":
-                return text_response(self, INDEX_HTML, ctype="text/html; charset=utf-8")
+            if path in ("/", "/index.html"):
+                return self.serve_index()
+            if path.startswith("/assets/"):
+                return self.serve_asset(path[len("/assets/"):])
             if path == "/api/status":
                 return self.api_status()
             if path == "/api/logs":
@@ -603,6 +596,32 @@ class Handler(BaseHTTPRequestHandler):
             return json_response(self, {"error": "not found"}, 404)
         except Exception as exc:
             return json_response(self, {"error": str(exc)}, 500)
+
+    # --- static UI --------------------------------------------------------
+    def serve_index(self):
+        try:
+            body = read_asset("index.html")
+        except OSError as exc:
+            return json_response(self, {"error": "UI asset missing: %s" % exc}, 500)
+        self._send_bytes(body, "text/html; charset=utf-8", "no-cache")
+
+    def serve_asset(self, name):
+        ctype = STATIC_FILES.get(name)
+        if not ctype:
+            return json_response(self, {"error": "not found"}, 404)
+        try:
+            body = read_asset(name)
+        except OSError:
+            return json_response(self, {"error": "not found"}, 404)
+        self._send_bytes(body, ctype, "public, max-age=300")
+
+    def _send_bytes(self, body, ctype, cache):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(body)
 
     # --- endpoints --------------------------------------------------------
     def api_status(self):
@@ -915,406 +934,25 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ---------------------------------------------------------------------------
-# UI (single page, no external assets: this panel has no internet access)
+# Static UI.
+#
+# Served from ASSETS_DIR, which the image populates at /usr/local/share/ir-admin.
+# Vue is vendored there rather than pulled from a CDN: a dedicated gameserver on
+# a LAN frequently has no route to the internet, and the panel must still work.
 # ---------------------------------------------------------------------------
-INDEX_HTML = r"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Interstellar Rift 服务器</title>
-<style>
-:root{--bg:#0f1115;--panel:#171a21;--line:#252a35;--fg:#e6e9ef;--dim:#8b93a7;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff}
-*{box-sizing:border-box}
-body{margin:0;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--bg);color:var(--fg)}
-header{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-h1{font-size:15px;margin:0;font-weight:600}
-.badge{padding:2px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
-.badge.on{color:var(--ok);border-color:var(--ok)}
-.badge.off{color:var(--bad);border-color:var(--bad)}
-nav{display:flex;gap:4px;padding:10px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-nav button{background:none;border:1px solid transparent;color:var(--dim);padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit}
-nav button.active{color:var(--fg);border-color:var(--line);background:var(--panel)}
-main{padding:18px}
-section{display:none}section.active{display:block}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:18px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
-.card .k{color:var(--dim);font-size:12px;margin-bottom:6px}
-.card .v{font-size:18px}
-pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:62vh;margin:0;white-space:pre-wrap;word-break:break-all}
-.row{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
-button.act{background:var(--panel);border:1px solid var(--line);color:var(--fg);padding:5px 12px;border-radius:6px;cursor:pointer;font:inherit}
-button.act:hover{border-color:var(--acc)}
-button.act:disabled{opacity:.4;cursor:default}
-select,textarea,input{background:var(--panel);border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:6px 8px;font:inherit}
-textarea{width:100%;min-height:52vh;resize:vertical}
-table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}
-th{color:var(--dim);font-weight:500;font-size:12px}
-.dim{color:var(--dim)}
-.err{color:var(--bad)}
-.ok{color:var(--ok)}
-a{color:var(--acc)}
-</style></head><body>
-<header>
-  <h1>Interstellar Rift</h1>
-  <span id="run" class="badge off">…</span>
-  <span id="hb" class="dim"></span>
-</header>
-<nav>
-  <button data-t="status" class="active">状态</button>
-  <button data-t="server">服务器配置</button>
-  <button data-t="steam">下载</button>
-  <button data-t="logs">日志</button>
-  <button data-t="config">配置文件</button>
-  <button data-t="backups">备份</button>
-</nav>
-<main>
-  <section id="status" class="active">
-    <div class="grid">
-      <div class="card"><div class="k">服务器</div><div class="v" id="s-run">—</div></div>
-      <div class="card"><div class="k">游戏文件</div><div class="v" id="s-game">—</div></div>
-      <div class="card"><div class="k">磁盘可用</div><div class="v" id="s-disk">—</div></div>
-      <div class="card"><div class="k">备份数量</div><div class="v" id="s-bckp">—</div></div>
-    </div>
-    <div class="card"><div class="k">配置目录</div><div id="s-cfgdir" class="dim">—</div></div>
-    <p class="dim">只读面板:不提供启停、更新、删除。这些请用 <code>docker compose</code> 或 <code>ir-entrypoint.sh</code>。</p>
-  </section>
+ASSETS_DIR = os.environ.get("ASSETS_DIR", "/usr/local/share/ir-admin")
 
-  <section id="server">
-    <div class="row">
-      <input id="sc-filter" placeholder="搜索配置项…" style="width:240px">
-      <button class="act" id="sc-save">保存改动</button>
-      <button class="act" id="sc-reload">重新加载</button>
-      <span id="sc-msg" class="dim"></span>
-    </div>
-    <p class="dim" style="margin:0 0 12px">
-      改完需要重启服务端才生效。<b>服务端运行时会用内存里的配置覆盖此文件</b>,所以正确顺序是:
-      <code>docker compose stop</code> → 改 → <code>docker compose start</code>;或者改完立刻重启。
-      保存前会自动备份原文件。复杂结构(数组/对象)在"配置文件"页签里改原始 JSON。
-    </p>
-    <div id="sc-body"></div>
-  </section>
-
-  <section id="steam">
-    <div class="card" style="margin-bottom:14px">
-      <div class="k">Steam 登录并下载游戏</div>
-      <p class="dim" style="margin:6px 0 12px">
-        密码只用于登录这一步,用完即弃 —— 不会写进 <code>.env</code>、不会存盘。
-        登录成功后会留下 sentry 文件,之后的下载和更新都不再需要密码。
-      </p>
-      <div class="row">
-        <input id="st-user" placeholder="Steam 账号" autocomplete="username" style="width:220px">
-        <input id="st-pass" type="password" placeholder="密码" autocomplete="current-password" style="width:220px">
-        <button class="act" id="st-go">登录并下载</button>
-        <button class="act" id="st-cancel" disabled>取消</button>
-        <span id="st-msg" class="dim"></span>
-      </div>
-      <p class="dim" style="margin:10px 0 0">
-        点下按钮后,<b>立刻去手机上的 Steam App 点"批准"</b> —— 等待窗口只有一分钟左右,超时就要重来。
-      </p>
-    </div>
-    <pre id="st-out">(还没有开始)</pre>
-  </section>
-
-  <section id="logs">
-    <div class="row">
-      <select id="logsel"></select>
-      <button class="act" id="logpause">暂停</button>
-      <button class="act" id="logclear">清屏</button>
-      <span class="dim" id="logmeta"></span>
-    </div>
-    <pre id="logview">(等待数据)</pre>
-  </section>
-
-  <section id="config">
-    <div class="row">
-      <select id="cfgsel"></select>
-      <button class="act" id="cfgsave">保存(会先备份原文件)</button>
-      <span id="cfgmsg" class="dim"></span>
-    </div>
-    <textarea id="cfgtext" spellcheck="false"></textarea>
-    <p class="dim">保存前会校验 JSON;格式错误会被拒绝,不会写入。原文件会保留为 <code>.bak.&lt;时间戳&gt;</code>。</p>
-  </section>
-
-  <section id="backups">
-    <div class="row"><button class="act" id="bckrefresh">刷新</button><span class="dim" id="bckmeta"></span></div>
-    <table><thead><tr><th>文件</th><th>大小</th><th>时间</th><th></th></tr></thead><tbody id="bckrows"></tbody></table>
-  </section>
-</main>
-<script>
-const $ = s => document.querySelector(s);
-const fmt = n => n==null ? '—' : (n>1073741824 ? (n/1073741824).toFixed(1)+' GB' : n>1048576 ? (n/1048576).toFixed(1)+' MB' : n>1024 ? (n/1024).toFixed(1)+' KB' : n+' B');
-const ts = s => s ? new Date(s*1000).toLocaleString() : '—';
-
-document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('nav button').forEach(x => x.classList.remove('active'));
-  document.querySelectorAll('section').forEach(x => x.classList.remove('active'));
-  b.classList.add('active'); $('#'+b.dataset.t).classList.add('active');
-  if (b.dataset.t==='logs') loadLogs();
-  if (b.dataset.t==='config') loadConfig();
-  if (b.dataset.t==='backups') loadBackups();
-  if (b.dataset.t==='steam') pollJob();
-  if (b.dataset.t==='server') loadServerCfg();
-});
-
-async function api(path, opts) {
-  const r = await fetch(path, Object.assign({credentials:'same-origin'}, opts||{}));
-  if (!r.ok) throw new Error((await r.json().catch(()=>({error:r.status}))).error || r.status);
-  return r.json();
+# Explicit content types double as the allow-list: only these names are served.
+STATIC_FILES = {
+    "app.js": "application/javascript; charset=utf-8",
+    "style.css": "text/css; charset=utf-8",
+    "vue.global.prod.js": "application/javascript; charset=utf-8",
 }
 
-async function loadStatus() {
-  try {
-    const s = await api('/api/status');
-    $('#run').textContent = s.running ? '运行中' : '未运行';
-    $('#run').className = 'badge ' + (s.running ? 'on' : 'off');
-    $('#hb').textContent = s.heartbeat_age==null ? '无心跳' : ('心跳 ' + s.heartbeat_age + 's 前');
-    $('#s-run').textContent = s.running ? '运行中' : '已停止';
-    $('#s-game').textContent = s.game_installed ? '已安装' : '未安装';
-    $('#s-game').className = 'v ' + (s.game_installed ? 'ok' : 'err');
-    $('#s-disk').textContent = fmt(s.disk.free) + ' / ' + fmt(s.disk.total);
-    $('#s-bckp').textContent = (s.backups||[]).length + ' 个';
-    $('#s-cfgdir').textContent = s.config_dir || '未找到(游戏还没装?)';
-  } catch(e) { $('#run').textContent='错误'; $('#run').className='badge off'; $('#hb').textContent=e.message; }
-}
 
-let logOffset = 0, logName = null, logPaused = false, logTimer = null;
-
-async function loadLogs() {
-  try {
-    const r = await api('/api/logs');
-    const sel = $('#logsel');
-    if (sel.options.length !== r.logs.length) {
-      sel.innerHTML = r.logs.map(n=>'<option>'+n+'</option>').join('');
-      if (!r.logs.length) { $('#logview').textContent='(还没有日志文件)'; return; }
-      logName = r.logs[0]; sel.value = logName; logOffset = 0; $('#logview').textContent='';
-    }
-  } catch(e) { $('#logview').textContent = '错误: '+e.message; }
-}
-
-$('#logsel').onchange = () => { logName = $('#logsel').value; logOffset = 0; $('#logview').textContent=''; pollLog(); };
-$('#logpause').onclick = () => { logPaused = !logPaused; $('#logpause').textContent = logPaused?'继续':'暂停'; };
-$('#logclear').onclick = () => { $('#logview').textContent=''; };
-
-async function pollLog() {
-  if (logPaused || !logName) return;
-  try {
-    const r = await api('/api/logs/'+encodeURIComponent(logName)+'?offset='+logOffset);
-    if (r.data) {
-      const v = $('#logview');
-      const atBottom = v.scrollTop + v.clientHeight >= v.scrollHeight - 40;
-      v.textContent += r.data;
-      if (atBottom) v.scrollTop = v.scrollHeight;
-    }
-    logOffset = r.offset;
-    $('#logmeta').textContent = '已读 ' + fmt(logOffset);
-  } catch(e) { $('#logmeta').textContent = '错误: '+e.message; }
-}
-
-let cfgFiles = [], cfgName = null;
-
-async function loadConfig() {
-  try {
-    const r = await api('/api/config');
-    cfgFiles = r.files || [];
-    const sel = $('#cfgsel');
-    sel.innerHTML = cfgFiles.map(f=>'<option>'+f.name+'</option>').join('') || '<option>(无)</option>';
-    if (cfgFiles.length) { cfgName = cfgFiles[0].name; showCfg(); }
-    else { $('#cfgtext').value = ''; $('#cfgtext').placeholder = '没有找到配置文件'; }
-  } catch(e) { $('#cfgmsg').textContent = e.message; }
-}
-
-function showCfg() {
-  const f = cfgFiles.find(x=>x.name===cfgName);
-  $('#cfgtext').value = f ? (f.content || f.error || '') : '';
-  $('#cfgmsg').textContent = '';
-}
-
-$('#cfgsel').onchange = () => { cfgName = $('#cfgsel').value; showCfg(); };
-
-$('#cfgsave').onclick = async () => {
-  const body = $('#cfgtext').value;
-  try { JSON.parse(body); } catch(e) { $('#cfgmsg').innerHTML = '<span class="err">JSON 无效: '+e.message+'</span>'; return; }
-  if (!confirm('写入 '+cfgName+' ?原文件会备份。')) return;
-  try {
-    const r = await api('/api/config/'+encodeURIComponent(cfgName), {method:'PUT', headers:{'Content-Type':'application/json'}, body});
-    $('#cfgmsg').innerHTML = '<span class="ok">已保存'+(r.backup?',备份 '+r.backup:'')+'</span>';
-    loadConfig();
-  } catch(e) { $('#cfgmsg').innerHTML = '<span class="err">'+e.message+'</span>'; }
-};
-
-async function loadBackups() {
-  try {
-    const r = await api('/api/backups');
-    const rows = (r.backups||[]).map(b =>
-      '<tr><td>'+b.name+'</td><td>'+fmt(b.size)+'</td><td>'+ts(b.mtime)+'</td>'+
-      '<td><a href="/api/backups/'+encodeURIComponent(b.name)+'">下载</a></td></tr>').join('');
-    $('#bckrows').innerHTML = rows || '<tr><td colspan="4" class="dim">还没有备份</td></tr>';
-    $('#bckmeta').textContent = (r.backups||[]).length + ' 个';
-  } catch(e) { $('#bckrows').innerHTML = '<tr><td colspan="4" class="err">'+e.message+'</td></tr>'; }
-}
-$('#bckrefresh').onclick = loadBackups;
-
-loadStatus(); setInterval(loadStatus, 5000);
-setInterval(pollLog, 2000);
-
-// --- server_<id>.json editor ----------------------------------------------
-let scData = null;
-const scPending = {};
-
-async function loadServerCfg() {
-  scPendingClear();
-  try {
-    scData = await api('/api/server');
-    renderServerCfg();
-    $('#sc-msg').textContent = scData.file + ' · ' + scData.items.length + ' 项已翻译,' +
-                               scData.other.length + ' 项在"其他"';
-  } catch(e) {
-    $('#sc-msg').innerHTML = '<span class="err">'+e.message+'</span>';
-    $('#sc-body').innerHTML = '';
-  }
-}
-
-function scPendingClear() { for (const k in scPending) delete scPending[k]; }
-
-function fieldRow(it) {
-  const id = 'f_' + it.name;
-  const dis = it.ro ? ' disabled' : '';
-  let ctrl;
-  if (it.type === 'bool') {
-    ctrl = '<input type="checkbox" id="'+id+'" data-n="'+it.name+'" '+(it.value?'checked':'')+dis+'>';
-  } else if (it.type === 'int') {
-    ctrl = '<input type="number" step="1" id="'+id+'" data-n="'+it.name+'" value="'+it.value+'"'+dis+'>';
-  } else if (it.type === 'float') {
-    ctrl = '<input type="number" step="any" id="'+id+'" data-n="'+it.name+'" value="'+it.value+'"'+dis+'>';
-  } else if (it.type === 'str') {
-    ctrl = '<input type="text" id="'+id+'" data-n="'+it.name+'" value="'+String(it.value).replace(/"/g,'&quot;')+'"'+dis+'>';
-  } else {
-    ctrl = '<span class="dim">复杂结构 —— 请到"配置文件"页签修改</span>';
-  }
-  const label = it.label || it.name;
-  const desc = it.desc ? '<div class="dim" style="font-size:12px">'+it.desc+'</div>' : '';
-  const roTag = it.ro ? ' <span class="dim" style="font-size:11px">[只读]</span>' : '';
-  return '<tr>' +
-    '<td style="width:38%"><div>'+label+roTag+'</div>' +
-      '<div class="dim" style="font-size:11px">'+it.name+'</div>'+desc+'</td>' +
-    '<td>'+ctrl+'</td></tr>';
-}
-
-function renderServerCfg() {
-  if (!scData) return;
-  const filter = ($('#sc-filter').value || '').toLowerCase();
-  const match = it => !filter || it.name.toLowerCase().includes(filter) ||
-                      (it.label||'').toLowerCase().includes(filter);
-  let html = '';
-  const groups = {};
-  scData.items.filter(match).forEach(it => { (groups[it.group] = groups[it.group] || []).push(it); });
-  scData.groups.forEach(g => {
-    if (!groups[g]) return;
-    html += '<h3 style="margin:18px 0 8px">'+g+' <span class="dim" style="font-size:12px">('+groups[g].length+')</span></h3>';
-    html += '<table style="background:var(--panel);border-radius:8px;margin-bottom:6px">';
-    html += groups[g].map(fieldRow).join('');
-    html += '</table>';
-  });
-  const other = scData.other.filter(match);
-  if (other.length) {
-    html += '<h3 style="margin:18px 0 8px">其他 <span class="dim" style="font-size:12px">('+other.length+' 项,未翻译)</span></h3>';
-    html += '<table style="background:var(--panel);border-radius:8px">';
-    html += other.map(fieldRow).join('');
-    html += '</table>';
-  }
-  $('#sc-body').innerHTML = html || '<p class="dim">没有匹配的配置项</p>';
-
-  $('#sc-body').querySelectorAll('[data-n]').forEach(el => {
-    el.addEventListener('change', () => {
-      const n = el.dataset.n;
-      let v;
-      if (el.type === 'checkbox') v = el.checked;
-      else if (el.type === 'number') {
-        const it = scData.items.concat(scData.other).find(x => x.name === n);
-        v = (it && it.type === 'int') ? parseInt(el.value, 10) : parseFloat(el.value);
-        if (Number.isNaN(v)) return;
-      } else v = el.value;
-      scPending[n] = v;
-      const count = Object.keys(scPending).length;
-      $('#sc-msg').innerHTML = '<span class="warn">' + count + ' 项待保存</span>';
-    });
-  });
-}
-
-$('#sc-filter').oninput = renderServerCfg;
-$('#sc-reload').onclick = () => { $('#sc-filter').value=''; loadServerCfg(); };
-
-$('#sc-save').onclick = async () => {
-  const changes = Object.assign({}, scPending);
-  if (!Object.keys(changes).length) { $('#sc-msg').textContent = '没有改动'; return; }
-  if (!confirm('保存 ' + Object.keys(changes).length + ' 项?原文件会备份,重启后生效。')) return;
-  try {
-    const r = await api('/api/server', {
-      method:'PUT', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({changes})
-    });
-    let msg = '已保存 ' + r.applied + ' 项' + (r.backup ? '(备份 ' + r.backup + ')' : '');
-    if (r.note) {
-      $('#sc-msg').innerHTML = '<span class="warn">' + msg + ' —— ' + r.note + '</span>';
-    } else {
-      $('#sc-msg').innerHTML = '<span class="ok">' + msg + ',重启后生效</span>';
-    }
-    await loadServerCfg();
-  } catch(e) { $('#sc-msg').innerHTML = '<span class="err">'+e.message+'</span>'; }
-};
-
-// --- steam login / download ------------------------------------------------
-let jobTimer = null;
-
-$('#st-go').onclick = async () => {
-  const user = $('#st-user').value.trim();
-  const pass = $('#st-pass').value;
-  if (!user || !pass) { $('#st-msg').innerHTML = '<span class="err">账号和密码都要填</span>'; return; }
-  $('#st-msg').textContent = '正在启动...';
-  try {
-    await api('/api/steam/login', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({user, password: pass})
-    });
-    // Drop the password from the DOM immediately; the server already has it.
-    $('#st-pass').value = '';
-    $('#st-msg').innerHTML = '<span class="ok">已启动,现在去手机上批准</span>';
-    $('#st-out').textContent = '';
-    if (jobTimer) clearInterval(jobTimer);
-    jobTimer = setInterval(pollJob, 1500);
-  } catch(e) { $('#st-msg').innerHTML = '<span class="err">'+e.message+'</span>'; }
-};
-
-$('#st-cancel').onclick = async () => {
-  try { await api('/api/steam/cancel', {method:'POST'}); } catch(e) {}
-};
-
-async function pollJob() {
-  try {
-    const j = await api('/api/steam/job');
-    const out = $('#st-out');
-    const atBottom = out.scrollTop + out.clientHeight >= out.scrollHeight - 40;
-    out.textContent = (j.lines || []).join('\n');
-    if (atBottom) out.scrollTop = out.scrollHeight;
-
-    const running = j.state === 'running';
-    $('#st-cancel').disabled = !running;
-    $('#st-go').disabled = running;
-    if (j.state === 'running') {
-      $('#st-msg').textContent = '进行中:' + (j.phase === 'login' ? '等待手机批准 / 登录' : '下载游戏');
-    } else if (j.state === 'done') {
-      $('#st-msg').innerHTML = '<span class="ok">完成</span>';
-      if (jobTimer) { clearInterval(jobTimer); jobTimer = null; }
-      loadStatus();
-    } else if (j.state === 'failed' || j.state === 'cancelled') {
-      $('#st-msg').innerHTML = '<span class="err">' + (j.state==='cancelled'?'已取消':'失败') + ' (exit '+j.rc+')</span>';
-      if (jobTimer) { clearInterval(jobTimer); jobTimer = null; }
-    }
-  } catch(e) {}
-}
-pollJob();
-</script></body></html>
-"""
+def read_asset(name):
+    with open(os.path.join(ASSETS_DIR, name), "rb") as fh:
+        return fh.read()
 
 
 def main():

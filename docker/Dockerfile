@@ -105,8 +105,12 @@ RUN set -eux; \
 COPY entrypoint.sh /usr/local/bin/ir-entrypoint.sh
 COPY profile/ir-sample.sh /usr/local/bin/ir-sample.sh
 COPY admin.py /usr/local/bin/ir-admin.py
+# The panel UI. Vue is vendored here instead of loaded from a CDN because a
+# gameserver on a LAN often has no internet access.
+COPY assets/ /usr/local/share/ir-admin/
 RUN chmod 0755 /usr/local/bin/ir-entrypoint.sh /usr/local/bin/ir-sample.sh \
-              /usr/local/bin/ir-admin.py
+              /usr/local/bin/ir-admin.py \
+    && chmod 0644 /usr/local/share/ir-admin/*
 
 VOLUME ["/srv/ir"]
 WORKDIR /srv/ir
