@@ -21,23 +21,139 @@ Interstellar Rift 只有 Windows 版服务端,官方也不提供 Linux 支持。
 
 ## 快速开始
 
-**方式一:直接用预构建镜像**
+整个部署只有两个需要你碰的文件:**`.env`(你的配置和密码)** 和 **`docker-compose.yml`(编排)**。
+下面把它们逐项讲清楚。
+
+### 第 1 步:配置 `.env`
 
 ```bash
-docker pull 1768697959/interstellar-rift-server:1.0.0
-```
-
-**方式二:从源码构建**
-
-```bash
-git clone <this-repo> && cd <repo>/docker
+cd docker
 cp .env.example .env
-# 编辑 .env:填 STEAM_USER、ADMIN_PASSWORD
-docker compose up -d --build
 ```
 
-首次启动约 10–25 分钟(Wine 前缀 + winetricks + 下载游戏)。
-之后打开 `http://<主机IP>:8080` 用面板管理。
+`.env` 里最常改的是这四个:
+
+| 变量 | 作用 | 必须改吗 |
+|---|---|---|
+| **`ADMIN_PASSWORD`** | **管理面板的登录密码**。留空则面板不启动(fail-closed 设计) | **是** |
+| `STEAM_USER` | 拥有 Interstellar Rift 的 Steam 账号。**密码不要写这里**,在网页里登录 | 是 |
+| `SERVER_ID` | 服务器实例编号,会成为 `server_<id>.json` 的文件名 | 否 |
+| `GAME_PORT` | 宿主上的游戏端口,默认 8905/UDP | 否 |
+
+完整的 `.env` 长这样(注释已省略):
+
+```ini
+STEAM_USER=你的steam账号
+STEAM_PASS=                    # 留空!密码在面板里输,不落盘
+
+SERVER_ID=01
+GAME_PORT=8905
+
+ADMIN_PASSWORD=改成你自己的强密码
+ADMIN_PORT=8080
+ADMIN_BIND=0.0.0.0             # 0.0.0.0=局域网可访问;127.0.0.1=仅本机
+```
+
+> `.env` 已在 `.gitignore` 里。`STEAM_PASS` 一旦填了,它会出现在容器环境变量中,
+> 任何能执行 `docker inspect` 的人都能看到 —— 所以默认留空。
+
+### 第 2 步:看懂 `docker-compose.yml`
+
+[`docker/docker-compose.yml`](docker/docker-compose.yml) 只有一个服务:
+
+```yaml
+name: interstellar-rift
+
+services:
+  ir:
+    build:
+      context: .
+      target: runtime          # 只建"运行时"层,不含游戏
+      args:
+        PUID: "1000"
+        PGID: "1000"
+        BASE_IMAGE: "debian:trixie-slim"
+        WINE_PACKAGES: "wine wine64 wine32:i386"
+    image: interstellar-rift-server:latest
+    container_name: ir-server
+
+    environment:
+      SERVER_ID: "01"
+      TZ: "Asia/Hong_Kong"
+      STEAM_USER: ""           # 来自 .env
+      STEAM_PASS: ""
+      ADMIN_PASSWORD: ""       # 来自 .env
+      ADMIN_PORT: "8080"
+      ADMIN_BIND: "0.0.0.0"
+      WINE_SYNC: "fsync"
+      IR_NOSSL: "1"
+      SAVE_INTERVAL_SECONDS: "900"
+      BACKUP_INTERVAL_SECONDS: "3600"
+
+    volumes:
+      - ir-data:/srv/ir         # 唯一有状态的地方
+
+    ports:
+      - "8905:8905/udp"        # 游戏
+      - "0.0.0.0:8080:8080"    # 面板
+
+    ulimits:
+      nofile: { soft: 65535, hard: 65535 }
+
+    stop_grace_period: 200s
+    restart: unless-stopped
+
+volumes:
+  ir-data:
+```
+
+每一段为什么这么写:
+
+| 配置 | 原因 |
+|---|---|
+| `target: runtime` | Dockerfile 里有第三个 `baked` 阶段需要本地游戏目录;不指定的话普通构建会失败 |
+| `volumes: ir-data:/srv/ir` | **删掉这个卷 = 丢游戏和存档**。其余都可重建 |
+| `-p 8905:8905/udp` | 必须是 **UDP**,写成 TCP 客户端连不上 |
+| `-p 0.0.0.0:8080:8080` | 面板默认对局域网开放。改 `127.0.0.1` 变成只有本机能访问 |
+| `ulimits.nofile: 65535` | Wine 的同步原语需要足够文件描述符,不够会**静默降级**变慢 |
+| `stop_grace_period: 200s` | Docker 默认 10 秒就 SIGKILL,游戏来不及存档。这里给 200 秒 |
+| `restart: unless-stopped` | 崩溃自动拉起;你手动停的不受影响 |
+| `BASE_IMAGE` / `WINE_PACKAGES` | 万一 `IR.exe` 在某个 Wine 版本起不来,改这两个就能降级,不用改代码 |
+| `IR_NOSSL: 1` | Wine 下主服 SSL 不通,`-nossl` 是让服务器列表能注册的开关 |
+
+### 第 3 步:启动
+
+```bash
+docker compose up -d --build     # 首次:构建 + 启动
+docker logs -f ir-server         # 看实时日志
+```
+
+首次启动 10–25 分钟,依次做三件事:
+
+1. 创建 Wine 前缀(`wineboot`)
+2. 装 winetricks 组件(`corefonts vcrun2012 dotnet48`)
+3. 尝试下载游戏 —— **这一步会失败**,因为需要你的 Steam 账号
+
+失败是预期行为:入口会停在"等待游戏文件"状态(默认 30 分钟),这时面板已经可用:
+
+```
+http://<主机IP>:8080
+```
+
+用 `ADMIN_PASSWORD` 登录 → **下载** 页签 → 填账号密码 → **立刻去手机上的 Steam App 点批准**。
+下载完成后会自动继续启动服务端。
+
+### 常用操作
+
+```bash
+docker compose stop                    # 优雅停止(会存档)
+docker compose start                   # 启动
+docker compose logs -f                 # 跟随日志
+docker exec -it ir-server ir-entrypoint.sh console   # 进游戏控制台
+docker exec ir-server ir-entrypoint.sh save          # 手动存档
+docker exec ir-server ir-entrypoint.sh backup        # 立刻备份
+docker compose run --rm ir update      # 更新游戏
+```
 
 ### 只从镜像运行(不克隆仓库)
 

@@ -303,6 +303,15 @@ createApp({
 
     const jobRunning = computed(() => steam.job && steam.job.state === "running");
 
+    // Joined here rather than in the template: the template is itself a JS
+    // template literal, so a \n inside it is consumed by JavaScript before Vue
+    // ever sees the expression, which leaves an unterminated string literal and
+    // fails the compile. The whole page then renders blank.
+    const steamText = computed(() => {
+      const lines = (steam.job && steam.job.lines) || [];
+      return lines.length ? lines.join("\n") : "(还没有开始)";
+    });
+
     /* -------------------------------------------------------------- backups */
     const loadBackups = async () => {
       try {
@@ -346,7 +355,7 @@ createApp({
       pendingCount, resetPending, saveServer,
       cfgFiles, loadConfigFiles, pickConfig, saveConfigFile,
       logs, pickLog,
-      steam, submitLogin, cancelLogin, jobRunning,
+      steam, submitLogin, cancelLogin, jobRunning, steamText,
       backups, loadBackups,
     };
   },
@@ -505,7 +514,7 @@ createApp({
           {{ steam.job.phase === 'login' ? '等待手机批准 / 登录中' : '下载中' }}
         </p>
       </div>
-      <pre class="console">{{ (steam.job.lines || []).join('\n') || '(还没有开始)' }}</pre>
+      <pre class="console">{{ steamText }}</pre>
     </section>
 
     <!-- ------------------------------------------------------------- logs -->

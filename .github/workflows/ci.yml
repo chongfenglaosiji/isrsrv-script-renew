@@ -62,10 +62,30 @@ jobs:
           fi
           echo "ok: no .env tracked and no literal credentials"
 
+  ui:
+    name: UI renders
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # A Vue template error does not throw at load time: it leaves #app empty,
+      # which is a blank page, and no curl-based check notices. Mount the app in
+      # jsdom and assert it produced content.
+      - name: Install jsdom
+        run: npm install --no-save --no-fund --no-audit jsdom
+
+      - name: Mount the panel and assert it renders
+        run: node docker/tests/ui-render.js docker/assets
+
   build:
     name: Build image
     runs-on: ubuntu-latest
-    needs: lint
+    needs: [lint, ui]
     steps:
       - uses: actions/checkout@v4
 
@@ -114,7 +134,7 @@ jobs:
   publish:
     name: Publish to Docker Hub
     runs-on: ubuntu-latest
-    needs: [lint, build]
+    needs: [lint, ui, build]
     # Only from the default branch or a release tag, never from a PR.
     if: github.event_name != 'pull_request'
     steps:

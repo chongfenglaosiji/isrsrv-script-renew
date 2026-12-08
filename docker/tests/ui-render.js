@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+/* Render check for the admin panel UI.
+ *
+ * Mounts the real app against a real DOM (jsdom) with a stubbed API and asserts
+ * that it produces content. A Vue template error does not throw at load time —
+ * it leaves an empty #app, i.e. a blank page — and no curl-based test sees that.
+ *
+ *   npm install --no-save jsdom
+ *   node docker/tests/ui-render.js [assets-dir]
+ *
+ * Uses the vendored production build, so it exercises exactly what ships.
+ */
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+let JSDOM;
+try {
+  ({ JSDOM } = require("jsdom"));
+} catch (e) {
+  console.error("FAIL: jsdom is required: npm install --no-save jsdom");
+  process.exit(2);
+}
+
+const assets = process.argv[2] || process.env.ASSETS_DIR ||
+  path.join(__dirname, "..", "assets");
+const vuePath = path.join(assets, "vue.global.prod.js");
+const appPath = path.join(assets, "app.js");
+
+for (const p of [vuePath, appPath]) {
+  if (!fs.existsSync(p)) {
+    console.error("FAIL: missing " + p);
+    process.exit(2);
+  }
+}
+
+const dom = new JSDOM("<!doctype html><html><body><div id='app'></div></body></html>",
+                      { url: "http://localhost/", pretendToBeVisual: true });
+const doc = dom.window.document;
+
+/* --- canned API responses ------------------------------------------------ */
+const STATUS = {
+  running: true, heartbeat_age: 3, heartbeat_fresh: true, server_id: "01",
+  game_installed: true, config_dir: "/cfg", config_files: ["server_01.json"],
+  disk: { total: 1e12, used: 4e11, free: 6e11 },
+  backups: [{ name: "a.tar.gz", size: 1024, mtime: 1700000000 }],
+};
+const SERVER = {
+  file: "server_01.json", dir: "/cfg",
+  items: [{ name: "MaxPlayers", value: 64, type: "int", group: "基础",
+            label: "最大玩家数", desc: "同时在线人数上限" }],
+  other: [], groups: ["基础"],
+};
+const ROUTES = {
+  "/api/status": STATUS, "/api/server": SERVER,
+  "/api/logs": { logs: ["console"] }, "/api/backups": { backups: STATUS.backups },
+  "/api/config": { files: [] }, "/api/steam/job": { state: "idle", lines: [], total: 0 },
+};
+
+function fakeFetch(url) {
+  const key = String(url).split("?")[0];
+  const body = ROUTES[key] !== undefined ? ROUTES[key] : {};
+  return Promise.resolve({
+    ok: true, status: 200,
+    headers: { get: () => "application/json" },
+    json: () => Promise.resolve(body),
+    text: () => Promise.resolve(JSON.stringify(body)),
+  });
+}
+
+const sandbox = {
+  console, setTimeout, clearTimeout, setInterval, clearInterval,
+  queueMicrotask, Promise, JSON, Math, Date, Object, Array, String, Number,
+  navigator: dom.window.navigator, document: doc,
+  Element: dom.window.Element, SVGElement: dom.window.SVGElement, Node: dom.window.Node,
+  HTMLElement: dom.window.HTMLElement, Text: dom.window.Text, Comment: dom.window.Comment,
+  DocumentFragment: dom.window.DocumentFragment, MutationObserver: dom.window.MutationObserver,
+  fetch: fakeFetch,
+  requestAnimationFrame: (cb) => setTimeout(cb, 0),
+};
+sandbox.window = sandbox;
+sandbox.self = sandbox;
+sandbox.globalThis = sandbox;
+
+vm.createContext(sandbox);
+try {
+  vm.runInContext(fs.readFileSync(vuePath, "utf8"), sandbox, { filename: "vue.global.prod.js" });
+  vm.runInContext(fs.readFileSync(appPath, "utf8"), sandbox, { filename: "app.js" });
+} catch (e) {
+  console.error("FAIL: script threw while loading:", e.message);
+  process.exit(1);
+}
+
+setTimeout(() => {
+  const html = doc.body.innerHTML;
+  const checks = [
+    ["placeholder replaced (app mounted)", !html.includes("正在加载面板")],
+    ["renders .shell", !!doc.querySelector(".shell")],
+    ["header title present", html.includes("Interstellar Rift")],
+    ["status pill present", !!doc.querySelector(".pill")],
+    ["six tabs present", doc.querySelectorAll(".tabs button").length === 6],
+    ["config tab labelled", html.includes("服务器配置")],
+    ["status cards rendered", html.includes("磁盘")],
+  ];
+  let bad = 0;
+  for (const [name, ok] of checks) {
+    console.log((ok ? "  ok   " : "  FAIL ") + name);
+    if (!ok) bad++;
+  }
+  if (bad) {
+    console.error("\n--- rendered DOM (first 800 chars) ---");
+    console.error(html.slice(0, 800));
+    console.error("\nIf #app is empty, the template failed to compile.");
+    process.exit(1);
+  }
+  console.log("\nUI RENDER OK (" + html.length + " bytes)");
+  process.exit(0);
+}, 1500);
