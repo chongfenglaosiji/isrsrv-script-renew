@@ -216,9 +216,33 @@ provision_prefix() {
 	touch "$STATE_DIR/prefix-ready"
 }
 
+# The image ships the winetricks payload (~135 MB of fonts, vcrun2012 and .NET
+# 4.x) so first boot installs instead of downloading. Copy what the volume does
+# not already have: an existing install keeps whatever it downloaded itself, and
+# a partial image cache still helps.
+WINETRICKS_CACHE_SEED="${WINETRICKS_CACHE_SEED:-/opt/winetricks-cache}"
+
+seed_winetricks_cache() {
+	local seed="$WINETRICKS_CACHE_SEED"
+	local dest="${HOME:-$IR_HOME/home}/.cache/winetricks"
+	[ -d "$seed" ] || return 0
+	mkdir -p "$dest" 2>/dev/null || return 0
+
+	local pkg n=0
+	for pkg in "$seed"/*; do
+		[ -d "$pkg" ] || continue
+		[ -d "$dest/$(basename "$pkg")" ] && continue
+		cp -a "$pkg" "$dest/" 2>/dev/null && n=$((n + 1))
+	done
+	[ "$n" -gt 0 ] && log "seeded $n winetricks package cache(s) from the image"
+	return 0
+}
+
 provision_winetricks() {
 	[ -f "$STATE_DIR/winetricks-done" ] && return 0
 	[ -n "$WINETRICKS_PACKAGES" ] || { log "WINETRICKS_PACKAGES empty, skipping winetricks"; touch "$STATE_DIR/winetricks-done"; return 0; }
+
+	seed_winetricks_cache
 
 	log "installing winetricks payload: $WINETRICKS_PACKAGES (first boot only, this takes a while)"
 

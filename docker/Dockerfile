@@ -102,6 +102,75 @@ RUN set -eux; \
     mkdir -p "$IR_HOME"; \
     chown -R ir:ir "$IR_HOME" /opt/steamcmd
 
+# ---------------------------------------------------------------------------
+# Pre-download the winetricks payload: fonts, vcrun2012 and .NET 4.x.
+#
+# Those files are ~135 MB fetched from Microsoft and GitHub the first time
+# winetricks runs. Fetching them here turns first boot from a download into a
+# local install, and removes the slowest part of the setup on a fresh host.
+#
+# This winetricks version has no --download-only, and it probes cmd.exe before
+# doing anything, so the verbs cannot be run just to fill the cache. The files
+# are fetched directly instead, using the URLs and sha256 that the pinned
+# winetricks release records, and each one is verified.
+#
+# Every file is best-effort: if one cannot be fetched or fails its checksum it
+# is dropped, and winetricks downloads it at runtime exactly as before. An
+# unreachable font mirror must not be able to fail a release.
+#
+# Placed before our own scripts are copied so that editing those does not
+# invalidate this layer.
+# ---------------------------------------------------------------------------
+RUN set -eux; \
+    W=/opt/winetricks-cache; \
+    mkdir -p "$W/corefonts" "$W/dotnet48" "$W/dotnet40" "$W/vcrun2012"; \
+    get() { \
+        if curl -fsSL --retry 3 --retry-delay 2 --max-time 900 -o "$W/$1" "$2"; then \
+            if echo "$3  $W/$1" | sha256sum -c - >/dev/null 2>&1; then \
+                echo "  ok   $1"; \
+            else \
+                echo "  BAD  $1 (checksum mismatch, dropped)"; rm -f "$W/$1"; \
+            fi; \
+        else \
+            echo "  SKIP $1 (download failed, runtime will fetch it)"; rm -f "$W/$1"; \
+        fi; \
+    }; \
+    get dotnet48/ndp48-x86-x64-allos-enu.exe \
+        "https://download.visualstudio.microsoft.com/download/pr/7afca223-55d2-470a-8edc-6a1739ae3252/abd170b4b0ec15ad0222a809b761a036/ndp48-x86-x64-allos-enu.exe" \
+        95889d6de3f2070c07790ad6cf2000d33d9a1bdfc6a381725ab82ab1c314fd53; \
+    get dotnet40/dotNetFx40_Full_x86_x64.exe \
+        "https://download.microsoft.com/download/9/5/A/95A9616B-7A37-4AF6-BC36-D6EA96C8DAAE/dotNetFx40_Full_x86_x64.exe" \
+        65e064258f2e418816b304f646ff9e87af101e4c9552ab064bb74d281c38659f; \
+    get vcrun2012/vcredist_x64.exe \
+        "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe" \
+        c5e273a4a16ab4d5471e91c7477719a2f45ddadb76c7f98a38fa5074a6838654; \
+    get vcrun2012/vcredist_x86.exe \
+        "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe" \
+        8742bcbf24ef328a72d2a27b693cc7071e38d3bb4b9b44dec42aa3d2c8d61d92; \
+    get corefonts/andale32.exe "https://github.com/pushcx/corefonts/raw/master/andale32.exe" \
+        0524fe42951adc3a7eb870e32f0920313c71f170c859b5f770d82b4ee111e970; \
+    get corefonts/arial32.exe "https://github.com/pushcx/corefonts/raw/master/arial32.exe" \
+        85297a4d146e9c87ac6f74822734bdee5f4b2a722d7eaa584b7f2cbf76f478f6; \
+    get corefonts/arialb32.exe "https://github.com/pushcx/corefonts/raw/master/arialb32.exe" \
+        a425f0ffb6a1a5ede5b979ed6177f4f4f4fdef6ae7c302a7b7720ef332fec0a8; \
+    get corefonts/comic32.exe "https://github.com/pushcx/corefonts/raw/master/comic32.exe" \
+        9c6df3feefde26d4e41d4a4fe5db2a89f9123a772594d7f59afd062625cd204e; \
+    get corefonts/courie32.exe "https://github.com/pushcx/corefonts/raw/master/courie32.exe" \
+        bb511d861655dde879ae552eb86b134d6fae67cb58502e6ff73ec5d9151f3384; \
+    get corefonts/georgi32.exe "https://github.com/pushcx/corefonts/raw/master/georgi32.exe" \
+        2c2c7dcda6606ea5cf08918fb7cd3f3359e9e84338dc690013f20cd42e930301; \
+    get corefonts/impact32.exe "https://github.com/pushcx/corefonts/raw/master/impact32.exe" \
+        6061ef3b7401d9642f5dfdb5f2b376aa14663f6275e60a51207ad4facf2fccfb; \
+    get corefonts/times32.exe "https://github.com/pushcx/corefonts/raw/master/times32.exe" \
+        db56595ec6ef5d3de5c24994f001f03b2a13e37cee27bc25c58f6f43e8f807ab; \
+    get corefonts/trebuc32.exe "https://github.com/pushcx/corefonts/raw/master/trebuc32.exe" \
+        5a690d9bb8510be1b8b4fe49f1f2319651fe51bbe54775ddddd8ef0bd07fdac9; \
+    get corefonts/verdan32.exe "https://github.com/pushcx/corefonts/raw/master/verdan32.exe" \
+        c1cb61255e363166794e47664e2f21af8e3a26cb6346eb8d2ae2fa85dd5aad96; \
+    get corefonts/webdin32.exe "https://github.com/pushcx/corefonts/raw/master/webdin32.exe" \
+        64595b5abc1080fba8610c5c34fab5863408e806aafe84653ca8575bed17d75a; \
+    echo "--- winetricks cache: $(find "$W" -type f | wc -l) files, $(du -sh "$W" | cut -f1) ---"
+
 COPY entrypoint.sh /usr/local/bin/ir-entrypoint.sh
 COPY profile/ir-sample.sh /usr/local/bin/ir-sample.sh
 COPY admin.py /usr/local/bin/ir-admin.py
