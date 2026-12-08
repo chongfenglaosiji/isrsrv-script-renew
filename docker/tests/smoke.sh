@@ -141,10 +141,32 @@ curl -s --max-time 5 -u "admin:$PASS" "http://127.0.0.1:${PORT}/api/status" \
 	| python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-for k in ("running","game_installed","disk","backups"):
+for k in ("running","game_installed","save","memory","backups","readonly"):
     assert k in d, "missing key: "+k
+assert "bytes" in d["save"], "save.bytes missing"
+assert "used" in d["memory"], "memory.used missing"
 ' || fail "/api/status payload unexpected"
 ok "/api/status"
+
+curl -s --max-time 5 -u "admin:$PASS" "http://127.0.0.1:${PORT}/api/console?lines=5" \
+	| python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert "lines" in d and "alive" in d, "missing lines/alive"
+' || fail "/api/console payload unexpected"
+ok "/api/console (tail)"
+
+# A panel started in observation mode must not be able to drive a server that
+# shares its volume.
+c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X POST \
+	-H 'Content-Type: application/json' -d '{"command":"help"}' \
+	"http://127.0.0.1:${PORT}/api/console")
+[ "$c" = "403" ] || fail "read-only panel accepted a console command (HTTP $c)"
+c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X POST \
+	-H 'Content-Type: application/json' -d '{"grace":5}' \
+	"http://127.0.0.1:${PORT}/api/restart")
+[ "$c" = "403" ] || fail "read-only panel accepted a restart (HTTP $c)"
+ok "read-only mode blocks console + restart"
 
 curl -s --max-time 5 -u "admin:$PASS" "http://127.0.0.1:${PORT}/api/server" \
 	| python3 -c '

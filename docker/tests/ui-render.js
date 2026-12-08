@@ -42,7 +42,9 @@ const doc = dom.window.document;
 const STATUS = {
   running: true, heartbeat_age: 3, heartbeat_fresh: true, server_id: "01",
   game_installed: true, config_dir: "/cfg", config_files: ["server_01.json"],
-  disk: { total: 1e12, used: 4e11, free: 6e11 },
+  save: { bytes: 734003200, backups_bytes: 10485760 },
+  memory: { used: 1610612736, limit: 4294967296 },
+  console_lines: 200, restartable: true,
   backups: [{ name: "a.tar.gz", size: 1024, mtime: 1700000000 }],
 };
 const SERVER = {
@@ -55,6 +57,7 @@ const ROUTES = {
   "/api/status": STATUS, "/api/server": SERVER,
   "/api/logs": { logs: ["console"] }, "/api/backups": { backups: STATUS.backups },
   "/api/config": { files: [] }, "/api/steam/job": { state: "idle", lines: [], total: 0 },
+  "/api/console": { lines: ["[Server]: Save completed."], alive: true, running: true },
 };
 
 function fakeFetch(url) {
@@ -100,7 +103,12 @@ setTimeout(() => {
     ["status pill present", !!doc.querySelector(".pill")],
     ["six tabs present", doc.querySelectorAll(".tabs button").length === 6],
     ["config tab labelled", html.includes("服务器配置")],
-    ["status cards rendered", html.includes("磁盘")],
+    ["save size card", html.includes("存档占用")],
+    ["memory card", html.includes("容器内存")],
+    ["save size formatted (not a dash)", /存档占用<\/div><div class="v sm">[0-9]/.test(html)],
+    ["console preview on status page", html.includes("游戏控制台")],
+    ["restart button present", html.includes("重启服务端")],
+    ["console input on logs tab", html.includes("向游戏控制台发送命令")],
   ];
   let bad = 0;
   for (const [name, ok] of checks) {

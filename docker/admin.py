@@ -38,6 +38,7 @@ import json
 import os
 import shutil
 import subprocess
+import subprocess
 import sys
 import threading
 import time
@@ -58,6 +59,18 @@ PORT = int(os.environ.get("ADMIN_PORT", "8080"))
 MAX_LOG_CHUNK = 64 * 1024          # bytes per log read
 HEARTBEAT_FRESH_SECONDS = 30       # older than this => treated as stopped
 MAX_CONFIG_BYTES = 4 * 1024 * 1024
+CONSOLE_TAIL_LINES = 200           # lines shown on the status page
+
+# Where the game console lives. Passed by the entrypoint; the defaults match it.
+TMUX_SOCKET = os.environ.get("TMUX_SOCKET", os.path.join(IR_HOME, "run", "tmux.sock"))
+SESSION = os.environ.get("SESSION", "IsRSrv")
+
+# `panel` mode is for inspecting an install whose server is not running. If it
+# is given the same volume as a live server it would share that server's tmux
+# socket and could drive it -- restarting, or typing into its console -- which
+# is not what "look at the logs" should mean. Set by the entrypoint for
+# `panel`, and it can be set for any container that should be observation-only.
+READONLY = os.environ.get("PANEL_READONLY", "") == "1"
 
 # ---------------------------------------------------------------------------
 # server_<id>.json field metadata: group, Chinese label, Chinese explanation.
@@ -505,6 +518,108 @@ def json_response(handler, obj, code=200):
 
 
 # ---------------------------------------------------------------------------
+# Metrics: save size and container memory.
+#
+# Walking the save directory on every 5 second poll would be wasteful -- a
+# populated galaxy is thousands of files -- so the result is cached briefly.
+# ---------------------------------------------------------------------------
+_SIZE_CACHE = {"path": None, "at": 0.0, "bytes": 0}
+_SIZE_TTL = 60.0
+
+
+def cached_dir_size(path):
+    if not path or not os.path.isdir(path):
+        return None
+    now = time.time()
+    if _SIZE_CACHE["path"] == path and now - _SIZE_CACHE["at"] < _SIZE_TTL:
+        return _SIZE_CACHE["bytes"]
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    _SIZE_CACHE.update({"path": path, "at": now, "bytes": total})
+    return total
+
+
+def backup_bytes(backups):
+    return sum(b.get("size") or 0 for b in backups)
+
+
+def cgroup_memory():
+    """Container memory from the cgroup, so it matches `docker stats`."""
+    used = limit = None
+    # cgroup v2
+    try:
+        with open("/sys/fs/cgroup/memory.current", "r") as fh:
+            used = int(fh.read().strip())
+        with open("/sys/fs/cgroup/memory.max", "r") as fh:
+            raw = fh.read().strip()
+        limit = None if raw == "max" else int(raw)
+    except (OSError, ValueError):
+        # cgroup v1
+        try:
+            with open("/sys/fs/cgroup/memory/memory.usage_in_bytes", "r") as fh:
+                used = int(fh.read().strip())
+            with open("/sys/fs/cgroup/memory/memory.limit_in_bytes", "r") as fh:
+                v = int(fh.read().strip())
+            limit = None if v > (1 << 60) else v
+        except (OSError, ValueError):
+            return None
+    return {"used": used, "limit": limit}
+
+
+# ---------------------------------------------------------------------------
+# Console: read the tail, and inject a command.
+#
+# Commands go through tmux send-keys as a single argv element, never a shell,
+# so a command containing quotes or semicolons cannot escape into the host.
+# ---------------------------------------------------------------------------
+def console_tail(lines=CONSOLE_TAIL_LINES):
+    path = os.path.join(LOG_DIR, "console.log")
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - MAX_LOG_CHUNK))
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    rows = [r for r in text.splitlines() if r.strip()]
+    return rows[-lines:]
+
+
+def tmux_session_alive():
+    try:
+        r = subprocess.run(
+            ["tmux", "-S", TMUX_SOCKET, "has-session", "-t", SESSION],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def console_send(command):
+    """Type a command into the game console. Returns (ok, error)."""
+    if not tmux_session_alive():
+        return False, "no running server session"
+    try:
+        r = subprocess.run(
+            ["tmux", "-S", TMUX_SOCKET, "send-keys", "-t", SESSION + ".0",
+             command, "ENTER"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    if r.returncode != 0:
+        return False, (r.stderr or b"").decode("utf-8", "replace").strip() or "tmux failed"
+    return True, None
+
+
+# ---------------------------------------------------------------------------
 # Request handler
 # ---------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
@@ -565,6 +680,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_steam_job()
             if path == "/api/server":
                 return self.api_server_get()
+            if path == "/api/console":
+                return self.api_console_tail(qs)
             return json_response(self, {"error": "not found"}, 404)
         except BrokenPipeError:
             pass
@@ -593,6 +710,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_steam_login()
             if u.path == "/api/steam/cancel":
                 return self.api_steam_cancel()
+            if u.path == "/api/console":
+                return self.api_console_send()
+            if u.path == "/api/restart":
+                return self.api_restart()
             return json_response(self, {"error": "not found"}, 404)
         except Exception as exc:
             return json_response(self, {"error": str(exc)}, 500)
@@ -630,7 +751,6 @@ class Handler(BaseHTTPRequestHandler):
         fresh = st["age"] is not None and st["age"] <= HEARTBEAT_FRESH_SECONDS
         running = bool(fresh and st["session_alive"])
 
-        du = shutil.disk_usage(IR_HOME if os.path.isdir(IR_HOME) else "/")
         backups = []
         if os.path.isdir(BACKUP_DIR):
             for n in sorted(os.listdir(BACKUP_DIR)):
@@ -650,8 +770,14 @@ class Handler(BaseHTTPRequestHandler):
             "game_installed": os.path.isfile(game_exe()),
             "config_dir": cd,
             "config_files": self._config_names(),
-            "disk": {"total": du.total, "used": du.used, "free": du.free},
+            # Saves are what actually grows and matters; the volume's free space
+            # is a hosting detail. Both are cheap: the walk is cached.
+            "save": {"bytes": cached_dir_size(cd), "backups_bytes": backup_bytes(backups)},
+            "memory": cgroup_memory(),
             "backups": backups,
+            "console_lines": CONSOLE_TAIL_LINES,
+            "restartable": running and not READONLY,
+            "readonly": READONLY,
             "now": int(time.time()),
         })
 
@@ -753,6 +879,77 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         with open(target, "rb") as fh:
             shutil.copyfileobj(fh, self.wfile, 256 * 1024)
+
+    # --- console ----------------------------------------------------------
+    def api_console_tail(self, qs):
+        try:
+            n = int(qs.get("lines", [CONSOLE_TAIL_LINES])[0])
+        except (TypeError, ValueError):
+            n = CONSOLE_TAIL_LINES
+        n = max(1, min(n, 2000))
+        json_response(self, {
+            "lines": console_tail(n),
+            "alive": tmux_session_alive(),
+            "running": read_status()["session_alive"],
+        })
+
+    def api_console_send(self):
+        if READONLY:
+            return json_response(
+                self, {"error": "read-only mode: this panel may not drive the server"}, 403)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 4096:
+            return json_response(self, {"error": "bad body"}, 400)
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8", "replace"))
+        except ValueError:
+            return json_response(self, {"error": "invalid JSON"}, 400)
+
+        command = str(body.get("command", "")).strip()
+        if not command:
+            return json_response(self, {"error": "empty command"}, 400)
+        # One line only: a newline would let one request queue several commands.
+        command = command.replace("\r", " ").replace("\n", " ")
+
+        ok, err = console_send(command)
+        if not ok:
+            return json_response(self, {"error": err}, 409)
+        sys.stderr.write("console command sent: %s\n" % command)
+        json_response(self, {"ok": True, "command": command})
+
+    def api_restart(self):
+        """Graceful restart.
+        The game quits, the supervising entrypoint exits non-zero and Docker's
+        restart policy brings the container back. The panel goes down with it,
+        so the response is sent before the quit takes effect.
+        """
+        if READONLY:
+            return json_response(
+                self, {"error": "read-only mode: this panel may not restart the server"}, 403)
+        length = int(self.headers.get("Content-Length") or 0)
+        grace = 15
+        if length > 0:
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8", "replace"))
+                grace = int(body.get("grace", grace))
+            except (ValueError, TypeError):
+                pass
+        grace = max(0, min(grace, 600))
+
+        if not tmux_session_alive():
+            return json_response(self, {"error": "no running server session"}, 409)
+
+        msg = "Server restarting in %d seconds!" % grace
+        ok, err = console_send("quittimer %d %s" % (grace, msg))
+        if not ok:
+            return json_response(self, {"error": err}, 409)
+        sys.stderr.write("restart requested (grace %ds)\n" % grace)
+        json_response(self, {
+            "ok": True,
+            "grace": grace,
+            "note": "服务端会在 %d 秒后退出并由容器策略自动重启。"
+                    "如果容器不是 restart: unless-stopped,它不会自己回来。" % grace,
+        })
 
     # --- server_<id>.json editor ------------------------------------------
     def _server_file(self):

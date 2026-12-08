@@ -56,6 +56,9 @@ createApp({
     const cfgFiles = reactive({ list: [], current: "", content: "", error: "", saving: false });
     const backups = ref([]);
 
+    // Console: tail for the status page, and a command line on the logs page.
+    const con = reactive({ lines: [], cmd: "", sending: false, busy: false, restarting: false, timer: null });
+
     /* ------------------------------------------------------------- toasts */
     const toast = (text, kind) => {
       const t = { id: Date.now() + Math.random(), text, kind: kind || "ok" };
@@ -99,12 +102,29 @@ createApp({
     });
 
     const diskPct = computed(() => {
-      const d = status.value && status.value.disk;
-      if (!d || !d.total) return 0;
-      return Math.min(100, Math.round((d.used / d.total) * 100));
+      const m = status.value && status.value.memory;
+      if (!m || !m.limit) return 0;
+      return Math.min(100, Math.round((m.used / m.limit) * 100));
+    });
+
+    // The save directory is what actually grows; the volume's free space is a
+    // hosting detail and was less useful than this.
+    const saveText = computed(() => {
+      const s = status.value && status.value.save;
+      if (!s || s.bytes == null) return "—";
+      return fmtBytes(s.bytes);
+    });
+
+    const memoryText = computed(() => {
+      const m = status.value && status.value.memory;
+      if (!m) return "—";
+      return fmtBytes(m.used) + (m.limit ? " / " + fmtBytes(m.limit) : "");
     });
 
     const pendingCount = computed(() => Object.keys(server.pending).length);
+
+    // A panel started in observation mode must not offer controls it cannot use.
+    const readonly = computed(() => !!(status.value && status.value.readonly));
 
     /* --------------------------------------------------------- server cfg */
     const loadServer = async () => {
@@ -322,6 +342,60 @@ createApp({
       }
     };
 
+    // Joined in setup, never in the template: a \n inside the template literal
+    // is consumed by JavaScript before Vue sees it (that is what blanked the
+    // page once already).
+    const consoleText = computed(() => {
+      const lines = con.lines || [];
+      if (lines.length) return lines.join("\n");
+      return (status.value && status.value.game_installed) ? "(还没有输出)" : "(游戏未安装)";
+    });
+
+    /* -------------------------------------------------------------- console */
+    const loadConsole = async () => {
+      try {
+        const d = await api("/api/console?lines=200");
+        con.lines = d.lines || [];
+        con.busy = !d.alive;
+      } catch (e) { /* leave the previous lines in place */ }
+    };
+
+    const sendCommand = async () => {
+      const cmd = con.cmd.trim();
+      if (!cmd) return;
+      con.sending = true;
+      try {
+        await api("/api/console", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ command: cmd }),
+        });
+        con.cmd = "";
+        toast("已发送:" + cmd, "ok");
+        setTimeout(loadConsole, 600);
+      } catch (e) {
+        toast("发送失败:" + e.message, "err");
+      } finally {
+        con.sending = false;
+      }
+    };
+
+    const restartServer = async () => {
+      if (!window.confirm("重启服务端?\n\n游戏会先存档再退出(默认 15 秒倒计时),然后由容器策略拉起。\n重启期间面板会短暂不可用。")) return;
+      con.restarting = true;
+      try {
+        const r = await api("/api/restart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ grace: 15 }),
+        });
+        toast(r.note || "已请求重启", "warn");
+      } catch (e) {
+        toast("重启失败:" + e.message, "err");
+        con.restarting = false;
+      }
+    };
+
     /* ------------------------------------------------------------ lifecycle */
     let timerStatus = null;
 
@@ -337,6 +411,8 @@ createApp({
     onMounted(() => {
       loadStatus();
       timerStatus = setInterval(loadStatus, 5000);
+      loadConsole();
+      con.timer = setInterval(loadConsole, 3000);
       pollLog();
       logs.timer = setInterval(pollLog, 2000);
       pollJob();
@@ -346,11 +422,14 @@ createApp({
       if (timerStatus) clearInterval(timerStatus);
       if (logs.timer) clearInterval(logs.timer);
       if (steam.timer) clearInterval(steam.timer);
+      if (con.timer) clearInterval(con.timer);
     });
 
     return {
       tab, switchTab, status, statusError, runState, diskPct,
       toasts, fmtBytes, fmtTime, fmtAge,
+      saveText, memoryText, readonly,
+      con, sendCommand, restartServer, consoleText,
       server, loadServer, groupedItems, matches, setField, isDirty,
       pendingCount, resetPending, saveServer,
       cfgFiles, loadConfigFiles, pickConfig, saveConfigFile,
@@ -403,14 +482,19 @@ createApp({
           <div class="hint">服务器 ID {{ status.server_id || '—' }}</div>
         </div>
         <div class="card">
-          <div class="k">磁盘</div>
-          <div class="v sm" v-if="status.disk">
-            可用 {{ fmtBytes(status.disk.free) }}
+          <div class="k">存档占用</div>
+          <div class="v sm">{{ saveText }}</div>
+          <div class="hint" v-if="status.save">
+            备份另占 {{ fmtBytes(status.save.backups_bytes) }}
           </div>
-          <div class="hint" v-if="status.disk">
-            已用 {{ fmtBytes(status.disk.used) }} / {{ fmtBytes(status.disk.total) }}
+        </div>
+        <div class="card">
+          <div class="k">容器内存</div>
+          <div class="v sm">{{ memoryText }}</div>
+          <div class="meter" v-if="status.memory && status.memory.limit">
+            <i :style="{width: diskPct + '%'}" :class="{hot: diskPct > 85}"></i>
           </div>
-          <div class="meter"><i :style="{width: diskPct + '%'}" :class="{hot: diskPct > 85}"></i></div>
+          <div class="hint" v-else>cgroup 未设上限</div>
         </div>
         <div class="card">
           <div class="k">备份</div>
@@ -422,6 +506,15 @@ createApp({
         </div>
       </div>
 
+      <div class="row" style="margin-top:4px">
+        <button class="btn danger" :disabled="readonly || !status || !status.running || con.restarting"
+                @click="restartServer">
+          {{ con.restarting ? '重启中…' : '重启服务端' }}
+        </button>
+        <span class="muted" v-if="readonly">只读模式:此面板不能控制服务端</span>
+        <span class="muted" v-else>会先存档,再由容器策略拉起;面板会短暂断开</span>
+      </div>
+
       <div class="card" v-if="status && status.config_dir">
         <div class="k">配置目录</div>
         <div class="mono" style="word-break:break-all">{{ status.config_dir }}</div>
@@ -430,8 +523,18 @@ createApp({
         </div>
       </div>
 
+      <div class="card" style="margin-top:14px">
+        <div class="k" style="display:flex;align-items:center;gap:8px">
+          游戏控制台
+          <span class="muted" style="text-transform:none;letter-spacing:0">
+            (最近 {{ con.lines.length }} 行,每 3 秒刷新)
+          </span>
+        </div>
+        <pre class="console console-sm" id="consoleview">{{ consoleText }}</pre>
+      </div>
+
       <p class="muted" style="margin-top:16px">
-        面板只做只读观测与配置编辑;启停服务端请用
+        面板只做观测与配置编辑;启停服务端请用
         <span class="mono">docker compose</span>。
       </p>
     </section>
@@ -531,6 +634,22 @@ createApp({
         <span class="bad-t" v-if="logs.error">{{ logs.error }}</span>
       </div>
       <pre class="console" id="logview">{{ logs.text || '(等待数据)' }}</pre>
+
+      <div class="cmdline">
+        <span class="prompt">$</span>
+        <input type="text" v-model="con.cmd" :disabled="readonly || con.busy || con.sending"
+               :placeholder="readonly ? '只读模式,不能发送命令' : '向游戏控制台发送命令,例如 help、save、quitTimer 30'"
+               @keyup.enter="sendCommand">
+        <button class="btn primary" :disabled="readonly || con.busy || con.sending || !con.cmd.trim()"
+                @click="sendCommand">
+          {{ con.sending ? '发送中…' : '发送' }}
+        </button>
+      </div>
+      <p class="muted" style="margin-top:8px" v-if="readonly">只读模式:这个面板只做观测。</p>
+      <p class="muted" style="margin-top:8px" v-else-if="con.busy">服务端未运行,无法发送命令。</p>
+      <p class="muted" style="margin-top:8px" v-else>
+        命令直接送进游戏控制台(等同在 tmux 里输入)。<span class="mono">help</span> 可以列出全部命令。
+      </p>
     </section>
 
     <!-- ------------------------------------------------------- config file -->

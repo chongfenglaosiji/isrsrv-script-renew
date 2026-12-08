@@ -570,6 +570,8 @@ start_admin_panel() {
 	ADMIN_USER="$ADMIN_USER" ADMIN_PASSWORD="$ADMIN_PASSWORD" \
 	ADMIN_BIND="$ADMIN_BIND" ADMIN_PORT="$ADMIN_PORT" IR_HOME="$IR_HOME" \
 	STEAMCMD_DIR="$STEAMCMD_DIR" APP_ID="$APP_ID" \
+	TMUX_SOCKET="$TMUX_SOCKET" SESSION="$SESSION" \
+	PANEL_READONLY="$PANEL_READONLY" \
 		python3 /usr/local/bin/ir-admin.py >/dev/null 2>&1 &
 	PANEL_PID=$!
 	log "admin panel: http://$ADMIN_BIND:$ADMIN_PORT (user $ADMIN_USER)"
@@ -694,8 +696,13 @@ cmd_panel() {
 	[ -n "$ADMIN_PASSWORD" ] ||
 		die "the panel needs ADMIN_PASSWORD; without one it would be an open dashboard"
 	preflight
+	# Observation only. A panel container given the same volume as a live server
+	# shares its tmux socket, and without this it could type into that server's
+	# console or restart it -- which is not what "look at the logs" means.
+	[ -n "${PANEL_READONLY:-}" ] || PANEL_READONLY=1
+	export PANEL_READONLY
 	start_admin_panel
-	log "panel-only mode: no server is running; use the logs and config tabs"
+	log "panel-only mode (read-only): no server is running here, control actions are disabled"
 	trap 'exit 0' TERM INT
 	while true; do sleep 3600; done
 }
