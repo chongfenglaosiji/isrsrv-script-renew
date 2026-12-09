@@ -1,8 +1,19 @@
 name: CI
 
+# Pushing to main verifies; publishing an image takes a release tag.
+#
+#   push to main   -> lint, ui, build, smoke test. Publishes nothing.
+#   tag v1.2.3     -> the same, then build and push 1.2.3 / 1.2 / latest,
+#                     but only if every job above passed.
+#   workflow_dispatch -> run the pipeline by hand; publishes sha-<ref> only.
+#
+# Path filters keep a docs-only commit from rebuilding the image; they are not
+# evaluated for tag pushes, so a release always runs.
 on:
   push:
     branches: [main]
+    tags: ["v*"]
+    paths: ["docker/**", ".github/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -135,8 +146,12 @@ jobs:
     name: Publish to Docker Hub
     runs-on: ubuntu-latest
     needs: [lint, ui, build]
-    # Only from the default branch or a release tag, never from a PR.
-    if: github.event_name != 'pull_request'
+    # Publishing takes a release. A push to main only verifies, so the registry
+    # never carries a build that was not deliberately given a version, and
+    # `needs:` above guarantees nothing uploads when any check failed.
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
 
@@ -172,10 +187,13 @@ jobs:
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/interstellar-rift-server
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=short,prefix=sha-
+            # A release tag v1.2.3 gives 1.2.3 and 1.2, and moves latest.
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            # A manual run from main is not a release, so it only gets a
+            # commit-stamped tag and never moves latest.
+            type=sha,format=short,prefix=sha-,enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - if: steps.gate.outputs.ready == 'true'
         name: Build and push
