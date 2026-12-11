@@ -226,15 +226,25 @@ docker run -d --name "$N2" -v "$V2:/srv/ir" \
 	-e STEAM_USER= -e STEAM_PASS= \
 	--restart no "$IMG" >/dev/null
 
+# Capture once and match with a case statement: piping into `grep -q` makes grep
+# exit early, the docker client dies of SIGPIPE and pipefail reports it.
+logs2=""
 for _ in $(seq 1 45); do
 	sleep 2
-	docker logs "$N2" 2>&1 | grep -qa 'waiting for the game files' && break
+	logs2=$(docker logs "$N2" 2>&1 || true)
+	case "$logs2" in
+	*"waiting for the game files"*) break ;;
+	esac
 done
 
-docker logs "$N2" 2>&1 | grep -qa 'waiting for the game files' || {
-	docker logs "$N2" 2>&1 | tail -25
+case "$logs2" in
+*"waiting for the game files"*) : ;;
+*)
+	printf '%s\n' "$logs2" | tail -25
 	fail "did not fall back to waiting after a false success marker"
-}
+	;;
+esac
+
 [ "$(docker inspect -f '{{.State.Running}}' "$N2")" = "true" ] \
 	|| fail "container exited on a false success marker"
 docker run --rm -v "$V2:/v:ro" --entrypoint sh "$IMG" -c 'test ! -f /v/.state/game-ready' \
