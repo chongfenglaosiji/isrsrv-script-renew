@@ -125,7 +125,8 @@ RUN set -eux; \
     W=/opt/winetricks-cache; \
     mkdir -p "$W/corefonts" "$W/dotnet48" "$W/dotnet40" "$W/vcrun2012"; \
     get() { \
-        if curl -fsSL --retry 3 --retry-delay 2 --max-time 900 -o "$W/$1" "$2"; then \
+        if curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 2 --max-time 180 \
+                -o "$W/$1" "$2"; then \
             if echo "$3  $W/$1" | sha256sum -c - >/dev/null 2>&1; then \
                 echo "  ok   $1"; \
             else \

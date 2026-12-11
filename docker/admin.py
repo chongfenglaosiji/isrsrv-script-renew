@@ -33,6 +33,7 @@ Environment:
 """
 
 import base64
+import fcntl
 import hmac
 import json
 import os
@@ -64,6 +65,10 @@ CONSOLE_TAIL_LINES = 200           # lines shown on the status page
 # Where the game console lives. Passed by the entrypoint; the defaults match it.
 TMUX_SOCKET = os.environ.get("TMUX_SOCKET", os.path.join(IR_HOME, "run", "tmux.sock"))
 SESSION = os.environ.get("SESSION", "IsRSrv")
+
+# Shared with the entrypoint: both run steamcmd against the same steamapps/, and
+# two instances at once corrupt the appmanifest.
+STEAMCMD_LOCK = os.path.join(STATE_DIR, "steamcmd.lock")
 
 # `panel` mode is for inspecting an install whose server is not running. If it
 # is given the same volume as a live server it would share that server's tmux
@@ -383,34 +388,65 @@ def _run_phase(cmd, label, mark_ready=False, secret=None):
     `secret` is scrubbed from every line before it is retained: steamcmd does
     not normally echo the password, but the output is rendered in a browser and
     one unexpected echo would be a credential leak that outlives the process.
+
+    The entrypoint also runs steamcmd (update on start, install on boot). Both
+    take the same lock: two instances against one steamapps/ corrupts the
+    appmanifest, which is exactly how a finished download ends up staged and
+    never committed.
     """
     job_append("$ %s ..." % label)
+
+    lock = None
     try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, text=True, bufsize=1, cwd=IR_HOME)
-    except OSError as exc:
-        job_append("ERROR: cannot start steamcmd: %s" % exc)
-        return 127
+        lock = open(STEAMCMD_LOCK, "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        if lock:
+            lock.close()
+        job_append("ERROR: another steamcmd is already running (the container is "
+                   "installing or updating the game); retry when it finishes")
+        return 75
 
-    def on_line(line):
-        if secret and secret in line:
-            line = line.replace(secret, "***")
-        job_append(line)
-
-    job_set(proc=proc)
-    _pump(proc, on_line)
-    rc = proc.wait()
-    job_set(proc=None)
-
-    if mark_ready and any("Success! App" in l and "fully installed" in l
-                          for l in JOB["lines"][-400:]):
+    try:
         try:
-            open(os.path.join(STATE_DIR, "game-ready"), "a").close()
-            job_append("game-ready marker written")
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, text=True, bufsize=1, cwd=IR_HOME)
         except OSError as exc:
-            job_append("WARNING: could not write game-ready: %s" % exc)
-    return rc
+            job_append("ERROR: cannot start steamcmd: %s" % exc)
+            return 127
+
+        def on_line(line):
+            if secret and secret in line:
+                line = line.replace(secret, "***")
+            job_append(line)
+
+        job_set(proc=proc)
+        _pump(proc, on_line)
+        rc = proc.wait()
+        job_set(proc=None)
+
+        # The marker alone is not proof: steamcmd prints it with the content
+        # still staged under steamapps/downloading and the commit never run. Check
+        # the binary it claims to have installed before declaring the volume ready.
+        if mark_ready and any("Success! App" in l and "fully installed" in l
+                              for l in JOB["lines"][-400:]):
+            if not os.path.isfile(game_exe()):
+                job_append("WARNING: steamcmd reported success, but %s is missing; "
+                           "the download did not commit" % game_exe())
+            else:
+                try:
+                    open(os.path.join(STATE_DIR, "game-ready"), "a").close()
+                    job_append("game-ready marker written")
+                except OSError as exc:
+                    job_append("WARNING: could not write game-ready: %s" % exc)
+        return rc
+    finally:
+        if lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            finally:
+                lock.close()
 
 
 def job_worker(user, password):

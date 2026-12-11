@@ -367,12 +367,25 @@ install_or_update() {
 	# success marker rather than trusting the exit status alone.
 	local out="$STATE_DIR/steamcmd-last.log"
 	: > "$out"
+
+	# The panel downloads with the same steamcmd, and two instances writing one
+	# steamapps/ corrupts the appmanifest. Both sides take this lock. Taken here,
+	# after every early return above, so no exit path can leak it, and
+	# non-blocking: if a panel download already holds it, that download is doing
+	# the work and the caller waits instead of racing it.
+	if ! steamcmd_lock; then
+		warn "another steamcmd is running (a panel download?); not starting a second one"
+		warn "see $STATE_DIR/steamcmd.lock"
+		return 1
+	fi
+
 	# `set +e` on purpose: with `set -e` any steamcmd failure would abort before
 	# the marker check below could explain what went wrong.
 	set +e
 	"$STEAMCMD_DIR/steamcmd.sh" "${args[@]}" 2>&1 | tee -a "$out"
 	local rc=${PIPESTATUS[0]}
 	set -e
+	steamcmd_unlock
 
 	if ! grep -qE 'Success! App .* fully installed' "$out"; then
 		[ "$rc" -eq 0 ] && warn "steamcmd exited 0 without a success marker; see $out"
@@ -380,6 +393,20 @@ install_or_update() {
 		explain_steam_failure "$out"
 		return 1
 	fi
+
+	# The marker is not proof. steamcmd prints it when the content is only staged
+	# under steamapps/downloading and the commit never ran (appmanifest keeps
+	# UpdateResult=8 and an empty InstalledDepots). Trusting it marked the volume
+	# ready while the binary was absent; require_game then died, and under
+	# restart: unless-stopped that became a loop the panel could not break out of.
+	if [ ! -f "$(game_exe)" ]; then
+		warn "steamcmd reported success, but $IR_EXE is not at $(game_exe)"
+		warn "content is probably staged under $GAME_DIR/steamapps/downloading"
+		warn "see $out"
+		explain_steam_failure "$out"
+		return 1
+	fi
+
 	log "steam: app $APP_ID is up to date"
 	touch "$STATE_DIR/game-ready"
 }
@@ -389,6 +416,33 @@ game_exe() { printf '%s/Build/%s' "$GAME_DIR" "$IR_EXE"; }
 require_game() {
 	[ -f "$(game_exe)" ] ||
 		die "$IR_EXE not found at $(game_exe). Run with SKIP_GAME_INSTALL=0 (default) or check $STATE_DIR/steamcmd-last.log"
+}
+
+# ---------------------------------------------------------------------------
+# steamcmd mutex.
+#
+# The entrypoint and the admin panel both run steamcmd against the same
+# steamapps/. Two at once corrupts the appmanifest, so they share a lock file.
+# The entrypoint takes it non-blocking: losing the race means a panel download
+# is already running, which is the outcome we want anyway.
+# ---------------------------------------------------------------------------
+STEAMCMD_LOCK="$STATE_DIR/steamcmd.lock"
+
+steamcmd_lock() {
+	# The redirection is scoped to the group on purpose. A bare
+	# `exec 9>file 2>/dev/null` would redirect this shell's stderr to /dev/null
+	# for the rest of its life, silently swallowing every warn and FATAL that
+	# follows -- which is exactly how a missing warning hid this whole code path.
+	{ exec 9>"$STEAMCMD_LOCK"; } 2>/dev/null || return 1
+	if ! flock -n 9 2>/dev/null; then
+		{ exec 9>&-; } 2>/dev/null || true
+		return 1
+	fi
+	return 0
+}
+
+steamcmd_unlock() {
+	{ exec 9>&-; } 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------
@@ -657,6 +711,14 @@ cmd_run() {
 	# Install when the binary is missing, or when the install marker says this
 	# volume has never completed a download. Written as explicit branches: the
 	# old `A || B && C` form bound as `(A || B) && C`.
+	#
+	# A marker can survive a download that never committed, so it is only
+	# trusted alongside the binary it claims to describe.
+	if [ -f "$STATE_DIR/game-ready" ] && [ ! -f "$(game_exe)" ]; then
+		warn "clearing stale $STATE_DIR/game-ready: $IR_EXE is not there"
+		rm -f "$STATE_DIR/game-ready"
+	fi
+
 	local need_install=0
 	if [ ! -f "$(game_exe)" ]; then
 		need_install=1
@@ -683,6 +745,16 @@ cmd_run() {
 		install_or_update || warn "startup update failed; starting the installed build anyway"
 	fi
 	check_stop
+
+	# Last resort before starting. If the binary is still missing and the panel
+	# is enabled, wait rather than die: dying takes the panel down with it, and
+	# restart: unless-stopped brings the container straight back into the same
+	# state -- a loop the user cannot break out of to finish the download.
+	# This also covers SKIP_GAME_INSTALL=1 with no game at hand.
+	if [ ! -f "$(game_exe)" ] && [ -n "$ADMIN_PASSWORD" ]; then
+		warn "$IR_EXE is still missing; waiting for the panel to finish the download"
+		wait_for_game_files || { warn "gave up waiting; stopping the container"; exit 0; }
+	fi
 
 	require_game
 	start_server

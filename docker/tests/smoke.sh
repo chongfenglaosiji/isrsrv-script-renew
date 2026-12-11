@@ -191,6 +191,59 @@ c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X PUT 
 [ "$c" = "400" ] || fail "unknown key accepted (HTTP $c)"
 ok "400 on unknown key"
 
+# Regression: steamcmd prints "Success! App ... fully installed" while the
+# content is only staged under steamapps/downloading and the commit never ran.
+# Trusting that string marked the volume ready; require_game then died, and
+# restart: unless-stopped turned that into a loop in which the panel died with
+# the container, so nobody could finish the download. The image must instead
+# keep the panel up and wait.
+step "a false success marker does not mark the volume ready"
+V2="ir-smoke-noc-$$"
+N2="${NAME}-noc"
+docker rm -f "$N2" >/dev/null 2>&1 || true
+docker volume rm -f "$V2" >/dev/null 2>&1 || true
+docker volume create "$V2" >/dev/null
+
+docker run --rm --user 0:0 -v "$V2:/srv/ir" --entrypoint bash "$IMG" -c '
+  set -e
+  mkdir -p /srv/ir/steamcmd /srv/ir/prefix /srv/ir/.state /srv/ir/logs
+  {
+    echo "#!/bin/sh"
+    echo "echo \"Success! App 363360 fully installed.\""
+    echo "exit 0"
+  } > /srv/ir/steamcmd/steamcmd.sh
+  chmod +x /srv/ir/steamcmd/steamcmd.sh
+  : > /srv/ir/prefix/system.reg
+  chown -R 1000:1000 /srv/ir
+'
+
+# STEAM_USER empty selects the anonymous path, which is the one that reaches
+# the stub instead of failing at the credential guard.
+docker run -d --name "$N2" -v "$V2:/srv/ir" \
+	-e ADMIN_PASSWORD="$PASS" \
+	-e WINETRICKS_PACKAGES= \
+	-e GAME_WAIT_TIMEOUT=900 \
+	-e STEAM_USER= -e STEAM_PASS= \
+	--restart no "$IMG" >/dev/null
+
+for _ in $(seq 1 45); do
+	sleep 2
+	docker logs "$N2" 2>&1 | grep -qa 'waiting for the game files' && break
+done
+
+docker logs "$N2" 2>&1 | grep -qa 'waiting for the game files' || {
+	docker logs "$N2" 2>&1 | tail -25
+	fail "did not fall back to waiting after a false success marker"
+}
+[ "$(docker inspect -f '{{.State.Running}}' "$N2")" = "true" ] \
+	|| fail "container exited on a false success marker"
+docker run --rm -v "$V2:/v:ro" --entrypoint sh "$IMG" -c 'test ! -f /v/.state/game-ready' \
+	|| fail "game-ready was set although the binary was never installed"
+ok "waited instead of dying; game-ready left unset"
+
+docker rm -f "$N2" >/dev/null 2>&1 || true
+docker volume rm -f "$V2" >/dev/null 2>&1 || true
+
 step "graceful stop"
 docker stop -t 40 "$NAME" >/dev/null || fail "docker stop failed"
 ok "stopped"
