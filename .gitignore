@@ -1,0 +1,12 @@
+# Agent scratch space: worktrees, drafts and notes that must never be committed.
+.agents/
+
+# Editor and OS leftovers
+.DS_Store
+Thumbs.db
+*.swp
+*:Zone.Identifier
+
+# Python bytecode from running the panel locally
+__pycache__/
+*.pyc
