@@ -1,105 +1,114 @@
-# SSL 调查:先确认这个问题真的存在
+# 主服注册与 SSL:实测结论
 
-## 为什么先做验证
+> 这份文档原来写的是"怎么调查",现在换成了调查结果。
+> 验证时间 2026-12-11,镜像 `v1.0.1`,真实游戏本体,真实 Steam 账号。
 
-社区(7thCore, 2021)的原话是:
+## 一句话结论
 
-> use the `-nossl` argument. The server list is empty because it uses ssl to access the master server
-> and it doesn't work with wine. With `-nossl` ... your server list should be populated
+**服务器不在列表里,最常见的原因和 SSL 无关** —— 是配置里 `AnnounceToMasterServer` 为 `false`。
+这个值默认就是关的,面板里对应的字段叫「在公共列表显示」。
 
-也就是说 **`-nossl` 是让列表能注册的开关**,而不是"为了启动而牺牲列表"。如果这句话成立,
-那"修 SSL"的用户可见收益几乎为零(只多一层加密注册),优先级应该很低。
+## 端点
 
-这个结论只有一个来源,值得花 10 分钟证伪。下面的步骤就是干这个的。
+从 `IR.exe` 里提取的字符串(UTF-16),并用 tcpdump 抓包确认:
 
-## 前置条件
+| 用途 | 端点 |
+|---|---|
+| 注册 | `POST https://masterserver.interstellarrift.com/masterserver/server_add.php` |
+| 列表 | `GET http://masterserver.interstellarrift.com/masterserver/server_list.php` |
 
-`IR.exe` 不在镜像里 —— 镜像只有 wine / steamcmd / 工具链。游戏只有在**你提供拥有该游戏的
-Steam 账号**后才会被下载进卷。所以以下步骤需要你来跑。
+注册请求是 form-encoded,抓到的原始 body:
 
-```bash
-cd docker
-cp .env.example .env      # 填 STEAM_USER / STEAM_PASS
-docker compose up -d --build
-docker logs -f ir-server  # 首次会 wineboot + winetricks + 下载游戏,10-25 分钟
+```
+port=8905&description=IsR+Server&numplayers=0&maxplayers=64
+&haspassword=0&version=1.1.0.3&versionsuffix=0&serverflags=0
 ```
 
-## 步骤 1:基线(`-nossl`,现状)
+成功响应:
 
-```bash
-# 确认起来了
-docker exec ir-server ir-entrypoint.sh health
-
-# 记录启动行,确认 -nossl 在其中
-docker exec ir-server cat /srv/ir/.state/ir-launch.sh
-
-# 看有没有到主服的出站连接(每 2 秒一次,持续 30 秒)
-for i in $(seq 1 15); do docker exec ir-server ss -tunp 2>/dev/null | grep -vE 'State|^$'; sleep 2; done
+```
+HTTP/1.1 200 OK
+{"code":0,"msg":"OK"}
 ```
 
-记录三件事:①服务端是否正常工作 ②是否出现到外部地址的连接 ③**游戏内服务器列表里能不能看到自己**
-(这条需要一个客户端,找朋友或另一台机器看)。
+注意:**body 里没有 IP 字段**,主服记录的是请求的来源 IP。所以最终写进列表的是你的公网出口地址。
 
-## 步骤 2:关掉 `-nossl`
-
-```bash
-IR_NOSSL=0 docker compose up -d
-docker logs -f ir-server
-```
-
-同样记录三件事。然后对比:
-
-| 结果 | 结论 | 下一步 |
-|---|---|---|
-| `0` 下崩溃 / 无列表,`1` 下正常 | 社区结论成立,`-nossl` 是必需变通 | 保持默认;想加密再进步骤 3 |
-| `0` 下也正常 | `-nossl` 已无必要 | 把默认改成 `0`,收工 |
-| 两者都看不到列表 | **主服可能已下线**,与 Wine 无关 | 任何 SSL 工作都无意义,停止 |
-
-第三种情况对这个已停止维护的项目来说概率不低,先排除它,别在错误的问题上花时间。
-
-## 步骤 3:真要修 SSL,按成本从低到高
-
-### 3.1 先装 CA 证书(最可能的根因,一行环境变量)
-
-Wine 前缀的证书存储经常是空的,TLS 校验因此失败 —— 这是"Wine 下 SSL 不通"最常见的原因:
+`server_list.php` 直接返回一个 JSON 数组,可以直接查自己在不在:
 
 ```bash
-WINETRICKS_PACKAGES="corefonts vcrun2012 dotnet48 certs" docker compose up -d --build
-IR_NOSSL=0 docker compose up -d      # 再试
+curl -s http://masterserver.interstellarrift.com/masterserver/server_list.php | jq .
 ```
 
-`winetricks certs` 会把 Mozilla 的 CA 包导进前缀。这一步能通,后面的都不用做。
+## 上榜需要三件事
 
-### 3.2 取握手的真实错误
+1. **`AnnounceToMasterServer: true`** —— 在 `server_01.json` 里,面板「基础」分组
+2. **能访问主服** —— 主服还在,域名走 Cloudflare
+3. **主服能回连到你的 UDP 8905** —— 推测,见下
+
+第 1 条是最容易漏的:关着的时候服务端**一次 announce 都不会发**,日志里连 master 字样都搜不到。
+
+## 改配置的顺序不能错
+
+**先停服,再改,再启动。**
+
+运行中的服务端会在下次存档时用内存里的配置覆盖 `server_01.json`,所以"边跑边改"会被写回去 —— 这个坑实际踩过。
 
 ```bash
-WINEDEBUG=+secur32,+schannel docker compose up -d
-docker logs ir-server 2>&1 | grep -iE 'secur32|schannel|tls|certificate|handshake' | head -40
+docker compose stop
+# 编辑 server_01.json 或面板里改(停服状态下面板仍可用)
+docker compose start
 ```
 
-这一步会告诉你到底卡在哪:证书链验证、协议版本、还是 `unimplemented function`。
+## `-nossl` 还必要吗
 
-### 3.3 换 Wine 构建
+两种都实测过:
+
+| 配置 | 观察到的结果 |
+|---|---|
+| `IR_NOSSL=1`(默认) | 走明文 HTTP:80,抓包看到完整的 announce POST 和 `200 OK` |
+| `IR_NOSSL=0` | 到主服的 **TCP 443 能建立连接**(说明 TLS 至少能握手) |
+
+所以**"Wine 下 SSL 完全不通"这个旧结论已经不准确**。装了 `winetricks dotnet48` 之后,
+TLS 能建连。
+
+但要注意:`IR_NOSSL=0` 那次**没有抓到 announce 请求本身**,只见到了连接建立。
+两种配置下服务器都没有出现在列表里(原因见下一节),所以无法用"是否上榜"来比较。
+
+**当前默认仍保留 `-nossl`**,理由只有一个:这一条是抓包确认过能完成注册的。
+
+## 未证实的部分
+
+老实说清楚,免得后人当成定论:
+
+- **主服是否真的回连校验 UDP 8905。** 观察到的事实是:announce 返回 `{"code":0,"msg":"OK"}`,
+  但列表里始终没有我们的 IP;我们位于 NAT 后面,没有做端口转发。
+  最合理的解释是主服会回连验证,但**没有证实** —— 要证实需要在有端口转发的环境里复现。
+- **`IR_NOSSL=0` 时 announce 是否在 TLS 上成功。** 只确认了 TCP 连接建立。
+
+## 怎么复现
 
 ```bash
-BASE_IMAGE=debian:bookworm-slim docker compose build      # 换一代 Wine
+# 0. 确认配置
+grep AnnounceToMasterServer /home/docker/ir-data/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift/server_01.json
+
+# 1. 抓包看有没有真的发出去(容器网络命名空间)
+docker run --rm --net=container:ir-server nicolaka/netshoot \
+  timeout 60 tcpdump -i any -A -nn 'tcp port 80 or tcp port 443'
+
+# 2. 查列表里有没有自己的公网 IP
+curl -s http://masterserver.interstellarrift.com/masterserver/server_list.php
 ```
 
-新版本 Wine 的 schannel 实现改动频繁,可能直接可用。
+## 两个容易误判的点
 
-### 3.4 原生 DLL 覆盖(成本最高,先别做)
+**默认服务器名会撞车。** `IsR Server` 是这个游戏的默认 `ServerName`,列表里同时能看到
+`IsR Server` 和 `deadWorlds IsR Server` —— 都是别人的。查自己是否上榜要**按 IP 比对**,
+不要按名字。
 
-```bash
-IR_EXTRA_ARGS=... WINEDLLOVERRIDES="secur32=n;schannel=n;crypt32=n;bcrypt=n"
-```
+**端口 9999 的连接是干扰项。** 运行中会看到一条到主服 `:9999` 的 SYN_SENT,始终连不上。
+它和注册无关(注册走 80/443 的 HTTP),不用管。
 
-需要把真实 Windows 的这几个 DLL 放进前缀(winetricks 不提供)。除非 3.1–3.3 都失败,否则不值得。
+## 历史
 
-## 反馈给开发的是什么
-
-跑完步骤 1、2 后,把这几样贴回来即可定位:
-
-1. `IR_NOSSL=1` 与 `IR_NOSSL=0` 两次的 `docker logs` 关键片段(启动、报错、退出)
-2. 两次的 `ss -tunp` 输出(有没有出站连接、连到哪)
-3. 两次游戏内服务器列表的截图或描述
-4. 如果做了 3.2,`secur32`/`schannel` 的 trace 片段
+原文档记录的是 7thCore 在 2021 年的社区结论:"`-nossl` 是让列表能注册的开关"。
+那句话在当时是对的 —— 现在补上了它没说的部分:**注册还要求配置里打开公布**。

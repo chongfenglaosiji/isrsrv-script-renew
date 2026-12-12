@@ -103,6 +103,16 @@ appid **363360** 是零售游戏本体(带 EULA),不是可匿名下载的专用�
 docker compose stop && docker compose start
 ```
 
+### 想在游戏服务器列表里出现
+
+要打开 **「在公共列表显示」**(`AnnounceToMasterServer`)。它**默认是关的**,关着的时候
+服务端一次注册请求都不发,日志里连 master 字样都搜不到。
+
+打开还不够 —— 路由器上要把 **UDP 8905** 转发到这台机器,否则别人连不进来。
+完整实测见 [主服注册与 SSL](../docs/ssl-investigation.md)。
+
+另外 `ServerName` 默认是 `IsR Server`,列表里会撞名,建议改成自己的。
+
 ## Wine 兼容性:两个必须满足的条件
 
 都是实测出来的。不满足时服务端会在启动 2 秒内退出,而且**不打印有用错误**,非常难查。
@@ -134,7 +144,7 @@ A/B 实测:直连 pty 会崩,加管道后正常并输出 `Status changed to Conn
 | `ADMIN_PASSWORD` | 空 | 面板密码,空则不启动面板 |
 | `ADMIN_USER` / `ADMIN_PORT` / `ADMIN_BIND` | `admin` / `8080` / `0.0.0.0` | 面板监听 |
 | `STEAM_USER` / `STEAM_PASS` | 空 | 见上文,推荐只填用户名 |
-| `IR_NOSSL` | `1` | `1` 传 `-nossl`。Wine 下主服 SSL 不通,加它服务器列表才会注册,见 [SSL 调查](../docs/ssl-investigation.md) |
+| `IR_NOSSL` | `1` | `1` 传 `-nossl`,注册走明文 HTTP:80。**这不是上榜的前提** —— 列表不显示通常是 `AnnounceToMasterServer` 关闭。装了 dotnet48 后 TLS 也能建连。见 [主服注册与 SSL](../docs/ssl-investigation.md) |
 | `SAVE_INTERVAL_SECONDS` | `900` | 定时存档,`0` 关闭 |
 | `BACKUP_INTERVAL_SECONDS` | `3600` | 定时备份,`0` 关闭 |
 | `BACKUP_RETENTION_DAYS` | `7` | 备份保留天数 |
