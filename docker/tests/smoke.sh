@@ -254,6 +254,79 @@ ok "waited instead of dying; game-ready left unset"
 docker rm -f "$N2" >/dev/null 2>&1 || true
 docker volume rm -f "$V2" >/dev/null 2>&1 || true
 
+step "backup count limit keeps only the newest archives"
+# Age-based retention alone does not bound the file count: hourly backups kept
+# for a week leave 168 archives. BACKUP_KEEP_COUNT caps it.
+B_DIR=$(mktemp -d)
+B_CFG="$B_DIR/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift"
+mkdir -p "$B_CFG/server_01" "$B_CFG/userdb_01" "$B_DIR/backups" "$B_DIR/.state" "$B_DIR/logs"
+: > "$B_DIR/prefix/system.reg"
+printf '{"ConfigVersion":2,"ServerName":"smoke"}\n' > "$B_CFG/server_01.json"
+printf 'x\n' > "$B_CFG/server_01/data"
+printf 'x\n' > "$B_CFG/userdb_01/data"
+
+# Five older archives with distinct mtimes, oldest first. They must stay inside
+# BACKUP_RETENTION_DAYS (7 by default) or the age-based prune removes them first
+# and this test would be measuring the wrong rule.
+# One place builds the archive name, so the fixture and the assertions cannot
+# disagree about it (the first draft did, and the assertion silently matched a
+# file that never existed).
+bk_name() { printf '2026010%d-000000_01.tar.gz' "$1"; }
+
+now=$(date +%s)
+for i in 1 2 3 4 5; do
+	f="$B_DIR/backups/$(bk_name "$i")"
+	: > "$f"
+	touch -d "@$((now - (6 - i) * 3600))" "$f"
+done
+
+if ! docker run --rm -v "$B_DIR:/srv/ir" \
+	-e BACKUP_KEEP_COUNT=3 \
+	--entrypoint /usr/local/bin/ir-entrypoint.sh "$IMG" backup >/tmp/bk.log 2>&1; then
+	tail -5 /tmp/bk.log; fail "backup run failed"
+fi
+
+count=$(find "$B_DIR/backups" -maxdepth 1 -name '*_01.tar.gz' | wc -l)
+[ "$count" -eq 3 ] || {
+	find "$B_DIR/backups" -maxdepth 1 -type f | sed "s|$B_DIR/backups/|    |"
+	fail "expected 3 archives, found $count"
+}
+for old in 1 2 3; do
+	[ -f "$B_DIR/backups/$(bk_name "$old")" ] &&
+		fail "archive $(bk_name "$old") was older than the limit but survived"
+done
+for keep in 4 5; do
+	[ -f "$B_DIR/backups/$(bk_name "$keep")" ] ||
+		fail "archive $(bk_name "$keep") was within the limit but was deleted"
+done
+# The run logged which archive it wrote; that one is the newest and must have
+# survived. Reading the name from the log beats trying to guess it with a glob.
+new_arch=$(grep -aoE 'backup -> /srv/ir/backups/[^[:space:]]+' /tmp/bk.log | head -1 | sed 's|.*/||')
+[ -n "$new_arch" ] || { tail -5 /tmp/bk.log; fail "backup did not report writing an archive"; }
+[ -f "$B_DIR/backups/$new_arch" ] ||
+	fail "the archive this run wrote ($new_arch) was pruned instead of kept"
+ok "kept the newest 3 of 6 ($new_arch survived)"
+
+# 0 must mean unlimited, so an existing deployment is unaffected by the default.
+B_DIR2=$(mktemp -d)
+B_CFG2="$B_DIR2/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift"
+mkdir -p "$B_CFG2/server_01" "$B_DIR2/backups" "$B_DIR2/.state" "$B_DIR2/logs"
+: > "$B_DIR2/prefix/system.reg"
+printf '{"ConfigVersion":2}\n' > "$B_CFG2/server_01.json"
+printf 'x\n' > "$B_CFG2/server_01/data"
+for i in 1 2 3; do
+	f="$B_DIR2/backups/$(bk_name "$i")"
+	: > "$f"
+	touch -d "@$((now - i * 3600))" "$f"
+done
+docker run --rm -v "$B_DIR2:/srv/ir" -e BACKUP_KEEP_COUNT=0 \
+	--entrypoint /usr/local/bin/ir-entrypoint.sh "$IMG" backup >/dev/null 2>&1 || true
+count2=$(find "$B_DIR2/backups" -maxdepth 1 -name '*_01.tar.gz' | wc -l)
+[ "$count2" -ge 4 ] || fail "BACKUP_KEEP_COUNT=0 removed archives (found $count2)"
+ok "BACKUP_KEEP_COUNT=0 keeps everything"
+
+rm -rf "$B_DIR" "$B_DIR2"
+
 step "graceful stop"
 docker stop -t 40 "$NAME" >/dev/null || fail "docker stop failed"
 ok "stopped"
