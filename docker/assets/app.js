@@ -126,6 +126,11 @@ createApp({
     // A panel started in observation mode must not offer controls it cannot use.
     const readonly = computed(() => !!(status.value && status.value.readonly));
 
+    // Keys the panel queued because the server was running when they were saved.
+    // They are re-applied by the entrypoint just before the next start, which is
+    // what makes the restart button actually apply an edit made while running.
+    const pendingConfig = computed(() => (status.value && status.value.pending_config) || []);
+
     /* --------------------------------------------------------- server cfg */
     const loadServer = async () => {
       try {
@@ -198,8 +203,10 @@ createApp({
           body: JSON.stringify({ changes }),
         });
         toast("已保存 " + r.applied + " 项" + (r.backup ? ",备份 " + r.backup : ""), "ok");
-        if (r.note) toast(r.note, "warn");
+        if (r.note) toast(r.note, r.queued ? "warn" : "err");
         await loadServer();
+        // Refresh so the "queued" badge reflects the new queue.
+        await loadStatus();
       } catch (e) {
         toast("保存失败:" + e.message, "err");
       } finally {
@@ -438,7 +445,7 @@ createApp({
     return {
       tab, switchTab, status, statusError, runState, diskPct,
       toasts, fmtBytes, fmtTime, fmtAge,
-      saveText, memoryText, readonly,
+      saveText, memoryText, readonly, pendingConfig,
       con, sendCommand, restartServer, consoleText,
       server, loadServer, groupedItems, matches, setField, isDirty, valueOf,
       pendingCount, resetPending, saveServer,
@@ -562,8 +569,12 @@ createApp({
       </div>
 
       <p class="muted" style="margin:0 0 14px">
-        改完需要重启服务端才生效。<b>服务端运行时会用内存里的配置覆盖此文件</b>,
-        所以顺序是 <span class="mono">docker compose stop</span> → 改 → <span class="mono">start</span>。
+        改完点「重启服务端」即可生效。服务端运行时会用内存里的配置覆盖此文件,
+        所以改动会先排队,在下次启动前自动重新应用。
+        <template v-if="pendingConfig.length">
+          <br>当前排队 <b class="warn-t">{{ pendingConfig.length }} 项</b>:
+          <span class="mono">{{ pendingConfig.slice(0, 4).join('、') }}{{ pendingConfig.length > 4 ? ' …' : '' }}</span>
+        </template>
       </p>
 
       <div class="groups">
