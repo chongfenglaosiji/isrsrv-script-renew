@@ -70,6 +70,47 @@ SESSION = os.environ.get("SESSION", "IsRSrv")
 # two instances at once corrupt the appmanifest.
 STEAMCMD_LOCK = os.path.join(STATE_DIR, "steamcmd.lock")
 
+# A running server keeps its config in memory and rewrites server_<id>.json on
+# its next save. A graceful restart saves before exiting, so the edit is undone
+# by the very restart that was supposed to apply it. Edits made while the server
+# runs are therefore also queued here; the entrypoint re-applies them right
+# before the next start and then removes the queue.
+CONFIG_PENDING = os.path.join(STATE_DIR, "config-pending.json")
+
+
+def pending_config_keys():
+    """Keys waiting to be re-applied at the next start, sorted."""
+    try:
+        with open(CONFIG_PENDING, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    return sorted(data) if isinstance(data, dict) else []
+
+
+def record_pending_config(changes):
+    """Queue edits that a running server would otherwise overwrite. True if written."""
+    data = {}
+    if os.path.isfile(CONFIG_PENDING):
+        try:
+            with open(CONFIG_PENDING, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, ValueError):
+            data = {}
+    data.update(changes)
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = CONFIG_PENDING + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, CONFIG_PENDING)
+        return True
+    except OSError as exc:
+        sys.stderr.write("could not record queued config edits: %s\n" % exc)
+        return False
+
 # `panel` mode is for inspecting an install whose server is not running. If it
 # is given the same volume as a live server it would share that server's tmux
 # socket and could drive it -- restarting, or typing into its console -- which
@@ -814,6 +855,7 @@ class Handler(BaseHTTPRequestHandler):
             "console_lines": CONSOLE_TAIL_LINES,
             "restartable": running and not READONLY,
             "restarting": os.path.isfile(os.path.join(STATE_DIR, "restart-requested")),
+            "pending_config": pending_config_keys(),
             "readonly": READONLY,
             "now": int(time.time()),
         })
@@ -1116,17 +1158,27 @@ class Handler(BaseHTTPRequestHandler):
         os.replace(tmp, path)
 
         # A running server keeps the config in memory and rewrites the file on
-        # its next save, silently reverting this edit. Say so instead of letting
-        # the user believe it took effect.
+        # its next save, so the write above is not enough on its own: queue the
+        # same changes for the entrypoint to re-apply just before it next starts
+        # the server. That is what makes the restart button actually apply them.
         st = read_status()
         running = bool(st["age"] is not None and st["age"] <= HEARTBEAT_FRESH_SECONDS
                        and st["session_alive"])
+        queued = record_pending_config(changes) if running else False
+
+        if running and queued:
+            note = "服务端正在运行:这次改动已排队,点「重启服务端」即可生效(不需要手动停服)。"
+        elif running:
+            note = "服务端正在运行,且这次改动无法排队;请停止服务端后再改。"
+        else:
+            note = None
+
         json_response(self, {
             "ok": True, "file": name, "applied": len(changes),
             "backup": os.path.basename(backup) if backup else None,
             "server_running": running,
-            "note": ("服务端正在运行,它会在下次存档时用内存里的配置覆盖此文件。"
-                     "请停止服务端后再改,或改完立刻重启。") if running else None,
+            "queued": queued,
+            "note": note,
         })
 
     # --- steam login / download ------------------------------------------

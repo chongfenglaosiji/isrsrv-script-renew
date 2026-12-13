@@ -349,6 +349,113 @@ ok "BACKUP_KEEP_COUNT=0 keeps everything"
 
 docker volume rm -f "$V_BK2" >/dev/null 2>&1 || true
 
+step "a config edit made while running survives the restart that applies it"
+# A running IR.exe keeps its config in memory and writes it back on every save,
+# including the graceful save a restart makes on the way out. Before the queue
+# existed, "edit in the panel then press restart" reverted the edit with the very
+# save that made the restart graceful. The entrypoint now re-applies the queue
+# just before the next start; this drives that whole loop with a stand-in wine.
+V_CP="ir-smoke-cp-$$"
+N_CP="${NAME}-cp"
+P_CP=18098
+FAKE_DIR=$(mktemp -d)
+chmod 755 "$FAKE_DIR"
+cat > "$FAKE_DIR/wine" <<'FAKEWINE'
+#!/bin/sh
+# Stand-in for wine: answers the two console interactions the entrypoint relies
+# on, and stays alive so the tmux session (the liveness signal) exists.
+echo "fake wine: $*"
+while IFS= read -r line; do
+	case "$line" in
+	save) echo "[Server]: Save completed." ;;
+	quittimer*) echo "[Server]: shutting down"; exit 0 ;;
+	"") : ;;
+	*) echo "echo: $line" ;;
+	esac
+done
+FAKEWINE
+chmod 755 "$FAKE_DIR/wine"
+
+docker rm -f "$N_CP" >/dev/null 2>&1 || true
+docker volume rm -f "$V_CP" >/dev/null 2>&1 || true
+docker volume create "$V_CP" >/dev/null
+
+docker run --rm -v "$V_CP:/srv/ir" --entrypoint bash "$IMG" -c '
+set -e
+CFG=/srv/ir/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift
+mkdir -p "$CFG" /srv/ir/prefix/drive_c/Games/InterstellarRift/Build \
+         /srv/ir/.state /srv/ir/logs /srv/ir/backups /srv/ir/run
+: > /srv/ir/prefix/system.reg
+: > /srv/ir/prefix/drive_c/Games/InterstellarRift/Build/IR.exe
+: > /srv/ir/.state/game-ready
+printf "%s\n" "{\"ConfigVersion\":2,\"ServerName\":\"smoke\",\"MaxPlayers\":8}" > "$CFG/server_01.json"
+chown -R 1000:1000 /srv/ir
+'
+
+docker run -d --name "$N_CP" -v "$V_CP:/srv/ir" \
+	-v "$FAKE_DIR/wine:/usr/local/bin/wine:ro" \
+	-p "127.0.0.1:${P_CP}:8080" \
+	-e ADMIN_PASSWORD="$PASS" -e WINETRICKS_PACKAGES= \
+	-e SAVE_INTERVAL_SECONDS=0 -e BACKUP_INTERVAL_SECONDS=0 \
+	"$IMG" >/dev/null
+
+CP="http://127.0.0.1:${P_CP}"
+for _ in $(seq 1 40); do
+	sleep 2
+	[ "$(curl -s -o /dev/null -w '%{http_code}' -u "admin:$PASS" "$CP/api/status")" = "200" ] && break
+done
+cp_status=""
+for _ in $(seq 1 30); do
+	sleep 2
+	cp_status=$(curl -s -u "admin:$PASS" "$CP/api/status" 2>/dev/null || true)
+	case "$cp_status" in
+	*'"running": true'*) break ;;
+	esac
+done
+case "$cp_status" in
+*'"running": true'*) : ;;
+*) fail "the server never reported running under the stand-in wine" ;;
+esac
+
+saved=$(curl -s -u "admin:$PASS" -X PUT -H 'Content-Type: application/json' \
+	-d '{"changes":{"MaxPlayers":42}}' "$CP/api/server")
+case "$saved" in
+*'"queued": true'*) : ;;
+*) echo "    $saved"; fail "the panel did not queue the edit" ;;
+esac
+docker exec "$N_CP" sh -c 'test -f /srv/ir/.state/config-pending.json' ||
+	fail "no config-pending.json was written"
+
+# What the game does on its shutdown save: put its in-memory value back.
+docker exec "$N_CP" python3 -c '
+import json
+p = "/srv/ir/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift/server_01.json"
+d = json.load(open(p)); d["MaxPlayers"] = 8
+json.dump(d, open(p, "w"), indent=4)
+'
+
+curl -s -u "admin:$PASS" -X POST -H 'Content-Type: application/json' \
+	-d '{"grace":2}' "$CP/api/restart" >/dev/null
+
+applied=""
+for _ in $(seq 1 45); do
+	sleep 2
+	applied=$(docker exec "$N_CP" python3 -c '
+import json
+p = "/srv/ir/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift/server_01.json"
+print(json.load(open(p)).get("MaxPlayers"))
+' 2>/dev/null)
+	[ "$applied" = "42" ] && break
+done
+[ "$applied" = "42" ] || fail "the edit was reverted by the restart (MaxPlayers=$applied, expected 42)"
+docker exec "$N_CP" sh -c 'test ! -f /srv/ir/.state/config-pending.json' ||
+	fail "the queue was applied but not cleared"
+ok "edit made while running is applied by the restart"
+
+docker rm -f "$N_CP" >/dev/null 2>&1 || true
+docker volume rm -f "$V_CP" >/dev/null 2>&1 || true
+rm -rf "$FAKE_DIR"
+
 step "graceful stop"
 docker stop -t 40 "$NAME" >/dev/null || fail "docker stop failed"
 ok "stopped"

@@ -483,8 +483,83 @@ start_xvfb_if_needed() {
 	fi
 }
 
+# ---------------------------------------------------------------------------
+# Queued config edits.
+#
+# A running IR.exe keeps its configuration in memory and writes it back to
+# server_<id>.json on every save -- including the save a graceful restart makes
+# on the way out. So "edit in the panel, then press restart" reverted the edit
+# with the very save that made the restart graceful.
+#
+# The panel therefore also queues edits in .state/config-pending.json. Apply that
+# here, immediately before the server reads the file, and clear it. Doing it at
+# start time rather than at save time means it does not matter who wins the race
+# with the game's own save.
+# ---------------------------------------------------------------------------
+CONFIG_PENDING="$STATE_DIR/config-pending.json"
+
+apply_pending_config() {
+	[ -f "$CONFIG_PENDING" ] || return 0
+
+	local cfg="$GAME_CONFIG_DIR/server_${SERVER_ID}.json"
+	if [ ! -f "$cfg" ]; then
+		warn "queued config edits exist but $cfg is missing; leaving them queued"
+		return 0
+	fi
+
+	local applied rc=0
+	applied=$(python3 - "$CONFIG_PENDING" "$cfg" <<'PY'
+import json, os, sys
+
+pending_path, cfg_path = sys.argv[1], sys.argv[2]
+try:
+    with open(pending_path, encoding="utf-8") as fh:
+        pending = json.load(fh)
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+except (OSError, ValueError) as exc:
+    sys.stderr.write("cannot read queued edits or config: %s\n" % exc)
+    sys.exit(2)
+if not isinstance(pending, dict) or not isinstance(cfg, dict):
+    sys.stderr.write("queued edits or config is not a JSON object\n")
+    sys.exit(2)
+
+applied = []
+for key, value in pending.items():
+    if key not in cfg:
+        # The game dropped the field, or the queue is from another version.
+        sys.stderr.write("ignoring queued key not in config: %s\n" % key)
+        continue
+    if cfg[key] != value:
+        cfg[key] = value
+        applied.append(key)
+
+if applied:
+    tmp = cfg_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, indent=4, ensure_ascii=False)
+    os.replace(tmp, cfg_path)
+print(" ".join(applied))
+PY
+	) || rc=$?
+
+	if [ "$rc" -ne 0 ]; then
+		warn "could not apply queued config edits; they stay queued for the next start"
+		return 0
+	fi
+
+	if [ -n "$applied" ]; then
+		log "applied queued config edit(s): $applied"
+	else
+		log "queued config edits were already in place"
+	fi
+	rm -f "$CONFIG_PENDING" 2>/dev/null || true
+	return 0
+}
+
 start_server() {
 	require_game
+	apply_pending_config
 	start_xvfb_if_needed
 
 	if session_alive; then
