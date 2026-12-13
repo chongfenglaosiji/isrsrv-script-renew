@@ -60,6 +60,8 @@ services:
       SAVE_INTERVAL_SECONDS: "${SAVE_INTERVAL_SECONDS:-900}"
       BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-3600}"
       BACKUP_RETENTION_DAYS: "${BACKUP_RETENTION_DAYS:-7}"
+      # Hard cap on how many archives to keep, newest first. 0 = no cap.
+      BACKUP_KEEP_COUNT: "${BACKUP_KEEP_COUNT:-0}"
 
       # The prefix recipe the old wrapper used on this game. Set to an empty
       # string for a much faster first boot if the server runs without it.

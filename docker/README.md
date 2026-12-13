@@ -55,6 +55,27 @@ appid **363360** 是零售游戏本体(带 EULA),不是可匿名下载的专用�
 **4.7 倍**(2000 次创建+stat:ext4 1970 ms,`/mnt/e` 9169 ms),Wine 恰恰全是小文件操作。
 `/home/docker` 既是 ext4,又能从 Windows 的 `\\wsl$\Debian\home\docker\ir-data` 看到。
 
+### 备份保留规则
+
+两个开关,同时生效:
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `BACKUP_RETENTION_DAYS` | `7` | 超过 N 天的归档删除 |
+| `BACKUP_KEEP_COUNT` | `0`(不限) | 最多保留 N 份,只留最新的 |
+
+只按天数保留时,每小时备份 × 7 天 = **168 个文件**,在面板里翻起来很痛苦。
+`BACKUP_KEEP_COUNT` 就是给这种情况用的,例如:
+
+```ini
+BACKUP_INTERVAL_SECONDS=3600
+BACKUP_RETENTION_DAYS=7
+BACKUP_KEEP_COUNT=24      # 每天一份的节奏下保留最近一天
+```
+
+只删 `*_<SERVER_ID>.tar.gz`,所以几个实例共用一个备份目录也不会互删;排序按
+**mtime 而不是文件名**,手工改过名的归档仍按新旧退场。每次备份后执行,日志会写明删了哪个。
+
 ## 后台面板
 
 面板**跑在服务端容器里**(同容器、同卷),不额外起容器。`http://<服务器IP>:8080`,
@@ -148,6 +169,7 @@ A/B 实测:直连 pty 会崩,加管道后正常并输出 `Status changed to Conn
 | `SAVE_INTERVAL_SECONDS` | `900` | 定时存档,`0` 关闭 |
 | `BACKUP_INTERVAL_SECONDS` | `3600` | 定时备份,`0` 关闭 |
 | `BACKUP_RETENTION_DAYS` | `7` | 备份保留天数 |
+| `BACKUP_KEEP_COUNT` | `0` | **备份数量上限**,只保留最新 N 份。`0` 不限 |
 | `QUIT_GRACE_SECONDS` | `30` | `quittimer` 给玩家的倒计时 |
 | `STOP_TIMEOUT` / `SAVE_TIMEOUT` | `180` | 等进程退出 / 等存档回显的上限 |
 | `WINETRICKS_PACKAGES` | `corefonts vcrun2012 dotnet48` | 设为**空**可跳过,首次启动快很多 |

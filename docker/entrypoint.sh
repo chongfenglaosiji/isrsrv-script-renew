@@ -54,6 +54,11 @@ SAVE_MARKER="${SAVE_MARKER:-Save completed.}"
 SAVE_INTERVAL_SECONDS="${SAVE_INTERVAL_SECONDS:-0}"
 BACKUP_INTERVAL_SECONDS="${BACKUP_INTERVAL_SECONDS:-0}"
 BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
+# Keep at most this many archives per instance, newest kept. 0 disables it.
+# Age-based retention alone does not bound the file count: hourly backups kept
+# for a week leave 168 of them, which is a lot of small archives to page through
+# from the panel.
+BACKUP_KEEP_COUNT="${BACKUP_KEEP_COUNT:-0}"
 
 # Provisioning / updating.
 SKIP_GAME_INSTALL="${SKIP_GAME_INSTALL:-0}"
@@ -542,6 +547,35 @@ save_once() {
 	return 1
 }
 
+# Keep only the newest $BACKUP_KEEP_COUNT archives for this instance.
+#
+# Only files matching "*_<SERVER_ID>.tar.gz" are considered, so pointing several
+# instances at one directory cannot make them delete each other's backups.
+# Ordering is by mtime rather than by name: a file renamed by hand still retires
+# by age instead of vanishing because its name sorts early.
+prune_backup_count() {
+	[ "$BACKUP_KEEP_COUNT" -gt 0 ] 2>/dev/null || return 0
+
+	local kept=0 removed=0 mtime path
+	while IFS=$'\t' read -r mtime path; do
+		[ -n "${path:-}" ] || continue
+		if [ "$kept" -lt "$BACKUP_KEEP_COUNT" ]; then
+			kept=$((kept + 1))
+			continue
+		fi
+		if rm -f -- "$path" 2>/dev/null; then
+			removed=$((removed + 1))
+			log "backup pruned over the ${BACKUP_KEEP_COUNT}-archive limit: $(basename "$path")"
+		else
+			warn "could not prune $(basename "$path")"
+		fi
+	done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name "*_${SERVER_ID}.tar.gz" \
+		-printf '%T@\t%p\n' 2>/dev/null | sort -rn)
+
+	[ "$removed" -gt 0 ] && log "backup retention: kept $kept, pruned $removed"
+	return 0
+}
+
 backup_once() {
 	[ -d "$GAME_CONFIG_DIR" ] || { warn "no config dir at $GAME_CONFIG_DIR, nothing to back up"; return 1; }
 	save_once || warn "backing up without a confirmed save"
@@ -569,6 +603,7 @@ backup_once() {
 	if [ "$BACKUP_RETENTION_DAYS" -gt 0 ] 2>/dev/null; then
 		find "$BACKUP_DIR" -maxdepth 1 -name '*.tar.gz' -mtime "+$BACKUP_RETENTION_DAYS" -delete 2>/dev/null || true
 	fi
+	prune_backup_count
 }
 
 save_loop() {
