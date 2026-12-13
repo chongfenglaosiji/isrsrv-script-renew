@@ -258,6 +258,12 @@ step "backup count limit keeps only the newest archives"
 # Age-based retention alone does not bound the file count: hourly backups kept
 # for a week leave 168 archives. BACKUP_KEEP_COUNT caps it.
 B_DIR=$(mktemp -d)
+# mktemp gives 0700, and the container chowns the mount to its own uid on start.
+# On a runner whose uid differs from that (GitHub's is 1001, the image's is
+# 1000) the host can then no longer even traverse the directory to check the
+# result, which fails the assertions with EACCES instead of a real verdict.
+# Widen it now, while the creating user still owns it.
+chmod 755 "$B_DIR"
 B_CFG="$B_DIR/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift"
 mkdir -p "$B_CFG/server_01" "$B_CFG/userdb_01" "$B_DIR/backups" "$B_DIR/.state" "$B_DIR/logs"
 : > "$B_DIR/prefix/system.reg"
@@ -309,6 +315,7 @@ ok "kept the newest 3 of 6 ($new_arch survived)"
 
 # 0 must mean unlimited, so an existing deployment is unaffected by the default.
 B_DIR2=$(mktemp -d)
+chmod 755 "$B_DIR2"
 B_CFG2="$B_DIR2/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift"
 mkdir -p "$B_CFG2/server_01" "$B_DIR2/backups" "$B_DIR2/.state" "$B_DIR2/logs"
 : > "$B_DIR2/prefix/system.reg"
