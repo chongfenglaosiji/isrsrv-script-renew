@@ -257,82 +257,97 @@ docker volume rm -f "$V2" >/dev/null 2>&1 || true
 step "backup count limit keeps only the newest archives"
 # Age-based retention alone does not bound the file count: hourly backups kept
 # for a week leave 168 archives. BACKUP_KEEP_COUNT caps it.
-B_DIR=$(mktemp -d)
-# mktemp gives 0700, and the container chowns the mount to its own uid on start.
-# On a runner whose uid differs from that (GitHub's is 1001, the image's is
-# 1000) the host can then no longer even traverse the directory to check the
-# result, which fails the assertions with EACCES instead of a real verdict.
-# Widen it now, while the creating user still owns it.
-chmod 755 "$B_DIR"
-B_CFG="$B_DIR/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift"
-mkdir -p "$B_CFG/server_01" "$B_CFG/userdb_01" "$B_DIR/backups" "$B_DIR/.state" "$B_DIR/logs"
-: > "$B_DIR/prefix/system.reg"
-printf '{"ConfigVersion":2,"ServerName":"smoke"}\n' > "$B_CFG/server_01.json"
-printf 'x\n' > "$B_CFG/server_01/data"
-printf 'x\n' > "$B_CFG/userdb_01/data"
+#
+# Everything here goes through a named volume rather than a bind mount of a host
+# directory. The container chowns the mount to its own uid on start, and on a
+# runner whose uid differs from the image's (GitHub's is 1001, the image's 1000)
+# the host is then left unable to traverse *or* delete its own scratch files.
+# A volume is only ever handled by containers, so that mismatch cannot bite.
+V_BK="ir-smoke-bk-$$"
+docker volume rm -f "$V_BK" >/dev/null 2>&1 || true
+docker volume create "$V_BK" >/dev/null
 
-# Five older archives with distinct mtimes, oldest first. They must stay inside
-# BACKUP_RETENTION_DAYS (7 by default) or the age-based prune removes them first
-# and this test would be measuring the wrong rule.
-# One place builds the archive name, so the fixture and the assertions cannot
-# disagree about it (the first draft did, and the assertion silently matched a
-# file that never existed).
-bk_name() { printf '2026010%d-000000_01.tar.gz' "$1"; }
-
+# Fixture, built inside a container so the volume needs nothing from the host.
+# One place builds the archive name so the fixture and the assertions cannot
+# disagree about it (the first draft of this test did, and the "should be gone"
+# checks then passed for the wrong reason).
+docker run --rm -v "$V_BK:/srv/ir" --entrypoint bash "$IMG" -c '
+set -e
+CFG=/srv/ir/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift
+mkdir -p "$CFG/server_01" "$CFG/userdb_01" /srv/ir/backups /srv/ir/.state /srv/ir/logs
+: > /srv/ir/prefix/system.reg
+printf "{\"ConfigVersion\":2,\"ServerName\":\"smoke\"}\n" > "$CFG/server_01.json"
+printf "x\n" > "$CFG/server_01/data"
+printf "x\n" > "$CFG/userdb_01/data"
+# Five archives one to five hours old, so they sit inside BACKUP_RETENTION_DAYS
+# and only the count rule can remove them.
 now=$(date +%s)
 for i in 1 2 3 4 5; do
-	f="$B_DIR/backups/$(bk_name "$i")"
-	: > "$f"
-	touch -d "@$((now - (6 - i) * 3600))" "$f"
+    f="/srv/ir/backups/$(printf "2026010%d-000000_01.tar.gz" "$i")"
+    : > "$f"
+    touch -d "@$((now - (6 - i) * 3600))" "$f"
 done
+chown -R 1000:1000 /srv/ir
+'
 
-if ! docker run --rm -v "$B_DIR:/srv/ir" \
+if ! docker run --rm -v "$V_BK:/srv/ir" \
 	-e BACKUP_KEEP_COUNT=3 \
 	--entrypoint /usr/local/bin/ir-entrypoint.sh "$IMG" backup >/tmp/bk.log 2>&1; then
 	tail -5 /tmp/bk.log; fail "backup run failed"
 fi
 
-count=$(find "$B_DIR/backups" -maxdepth 1 -name '*_01.tar.gz' | wc -l)
+# Inspect from a container too: the host has no business reading this volume.
+listing=$(docker run --rm -v "$V_BK:/srv/ir:ro" --entrypoint sh "$IMG" -c 'ls /srv/ir/backups' 2>/dev/null)
+count=$(printf '%s\n' "$listing" | grep -c '_01\.tar\.gz$' || true)
 [ "$count" -eq 3 ] || {
-	find "$B_DIR/backups" -maxdepth 1 -type f | sed "s|$B_DIR/backups/|    |"
+	printf '%s\n' "$listing" | sed 's/^/    /'
 	fail "expected 3 archives, found $count"
 }
 for old in 1 2 3; do
-	[ -f "$B_DIR/backups/$(bk_name "$old")" ] &&
-		fail "archive $(bk_name "$old") was older than the limit but survived"
+	grep -qx "2026010${old}-000000_01.tar.gz" <<<"$listing" &&
+		fail "archive 2026010${old} was older than the limit but survived"
 done
 for keep in 4 5; do
-	[ -f "$B_DIR/backups/$(bk_name "$keep")" ] ||
-		fail "archive $(bk_name "$keep") was within the limit but was deleted"
+	grep -qx "2026010${keep}-000000_01.tar.gz" <<<"$listing" ||
+		fail "archive 2026010${keep} was within the limit but was deleted"
 done
 # The run logged which archive it wrote; that one is the newest and must have
-# survived. Reading the name from the log beats trying to guess it with a glob.
+# survived. Reading the name from the log beats guessing it with a glob.
 new_arch=$(grep -aoE 'backup -> /srv/ir/backups/[^[:space:]]+' /tmp/bk.log | head -1 | sed 's|.*/||')
 [ -n "$new_arch" ] || { tail -5 /tmp/bk.log; fail "backup did not report writing an archive"; }
-[ -f "$B_DIR/backups/$new_arch" ] ||
+grep -qx "$new_arch" <<<"$listing" ||
 	fail "the archive this run wrote ($new_arch) was pruned instead of kept"
 ok "kept the newest 3 of 6 ($new_arch survived)"
 
+docker volume rm -f "$V_BK" >/dev/null 2>&1 || true
+
 # 0 must mean unlimited, so an existing deployment is unaffected by the default.
-B_DIR2=$(mktemp -d)
-chmod 755 "$B_DIR2"
-B_CFG2="$B_DIR2/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift"
-mkdir -p "$B_CFG2/server_01" "$B_DIR2/backups" "$B_DIR2/.state" "$B_DIR2/logs"
-: > "$B_DIR2/prefix/system.reg"
-printf '{"ConfigVersion":2}\n' > "$B_CFG2/server_01.json"
-printf 'x\n' > "$B_CFG2/server_01/data"
+V_BK2="ir-smoke-bk2-$$"
+docker volume rm -f "$V_BK2" >/dev/null 2>&1 || true
+docker volume create "$V_BK2" >/dev/null
+docker run --rm -v "$V_BK2:/srv/ir" --entrypoint bash "$IMG" -c '
+set -e
+CFG=/srv/ir/prefix/drive_c/users/ir/AppData/Roaming/InterstellarRift
+mkdir -p "$CFG/server_01" /srv/ir/backups /srv/ir/.state /srv/ir/logs
+: > /srv/ir/prefix/system.reg
+printf "{\"ConfigVersion\":2}\n" > "$CFG/server_01.json"
+printf "x\n" > "$CFG/server_01/data"
+now=$(date +%s)
 for i in 1 2 3; do
-	f="$B_DIR2/backups/$(bk_name "$i")"
-	: > "$f"
-	touch -d "@$((now - i * 3600))" "$f"
+    f="/srv/ir/backups/$(printf "2026010%d-000000_01.tar.gz" "$i")"
+    : > "$f"
+    touch -d "@$((now - i * 3600))" "$f"
 done
-docker run --rm -v "$B_DIR2:/srv/ir" -e BACKUP_KEEP_COUNT=0 \
+chown -R 1000:1000 /srv/ir
+'
+docker run --rm -v "$V_BK2:/srv/ir" -e BACKUP_KEEP_COUNT=0 \
 	--entrypoint /usr/local/bin/ir-entrypoint.sh "$IMG" backup >/dev/null 2>&1 || true
-count2=$(find "$B_DIR2/backups" -maxdepth 1 -name '*_01.tar.gz' | wc -l)
+listing2=$(docker run --rm -v "$V_BK2:/srv/ir:ro" --entrypoint sh "$IMG" -c 'ls /srv/ir/backups' 2>/dev/null)
+count2=$(printf '%s\n' "$listing2" | grep -c '_01\.tar\.gz$' || true)
 [ "$count2" -ge 4 ] || fail "BACKUP_KEEP_COUNT=0 removed archives (found $count2)"
 ok "BACKUP_KEEP_COUNT=0 keeps everything"
 
-rm -rf "$B_DIR" "$B_DIR2"
+docker volume rm -f "$V_BK2" >/dev/null 2>&1 || true
 
 step "graceful stop"
 docker stop -t 40 "$NAME" >/dev/null || fail "docker stop failed"
