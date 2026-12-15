@@ -38,7 +38,7 @@ on_err() {
 trap on_err ERR
 
 cleanup() {
-	docker rm -f "$NAME" >/dev/null 2>&1 || true
+	docker rm -f "$NAME" "$NAME-rw" >/dev/null 2>&1 || true
 	docker volume rm -f "$VOL" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -166,7 +166,25 @@ c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X POST
 	-H 'Content-Type: application/json' -d '{"grace":5}' \
 	"http://127.0.0.1:${PORT}/api/restart")
 [ "$c" = "403" ] || fail "read-only panel accepted a restart (HTTP $c)"
-ok "read-only mode blocks console + restart"
+# ... nor change the installation: these write files or run steamcmd, and were
+# the endpoints left unguarded when the read-only guard was first added.
+c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X PUT \
+	-H 'Content-Type: application/json' -d '{"changes":{"MaxPlayers":1}}' \
+	"http://127.0.0.1:${PORT}/api/server")
+[ "$c" = "403" ] || fail "read-only panel accepted a server config edit (HTTP $c)"
+c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X PUT \
+	-H 'Content-Type: application/json' -d '{}' \
+	"http://127.0.0.1:${PORT}/api/config/server_01.json")
+[ "$c" = "403" ] || fail "read-only panel accepted a config file write (HTTP $c)"
+c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X POST \
+	-H 'Content-Type: application/json' -d '{"user":"x","password":"y"}' \
+	"http://127.0.0.1:${PORT}/api/steam/login")
+[ "$c" = "403" ] || fail "read-only panel accepted a steam login (HTTP $c)"
+c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X POST \
+	-H 'Content-Type: application/json' -d '{}' \
+	"http://127.0.0.1:${PORT}/api/steam/cancel")
+[ "$c" = "403" ] || fail "read-only panel accepted a steam cancel (HTTP $c)"
+ok "read-only mode blocks console, restart, config edits and steam"
 
 curl -s --max-time 5 -u "admin:$PASS" "http://127.0.0.1:${PORT}/api/server" \
 	| python3 -c '
@@ -185,10 +203,30 @@ done
 ok "traversal blocked"
 
 step "unknown config keys are rejected"
+# Validation happens after the read-only check, so the read-only panel refuses
+# every write before this can be exercised. Start a second, writable panel on the
+# same volume: admin.py directly, with PANEL_READONLY unset.
+NAME_RW="$NAME-rw"
+PORT_RW=$((PORT + 1))
+docker run -d --name "$NAME_RW" \
+	-v "$VOL:/srv/ir" \
+	-p "127.0.0.1:${PORT_RW}:8080" \
+	-e ADMIN_PASSWORD="$PASS" \
+	--entrypoint python3 \
+	"$IMG" /usr/local/bin/ir-admin.py >/dev/null
+code=""
+for _ in $(seq 1 30); do
+	code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+		-u "admin:$PASS" "http://127.0.0.1:${PORT_RW}/api/status" 2>/dev/null || true)
+	[ "$code" = "200" ] && break
+	sleep 1
+done
+[ "$code" = "200" ] || fail "writable panel did not become ready (last HTTP code=${code:-none})"
 c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "admin:$PASS" -X PUT \
 	-H 'Content-Type: application/json' -d '{"changes":{"NotAKey":1}}' \
-	"http://127.0.0.1:${PORT}/api/server")
+	"http://127.0.0.1:${PORT_RW}/api/server")
 [ "$c" = "400" ] || fail "unknown key accepted (HTTP $c)"
+docker rm -f "$NAME_RW" >/dev/null 2>&1 || true
 ok "400 on unknown key"
 
 # Regression: steamcmd prints "Success! App ... fully installed" while the

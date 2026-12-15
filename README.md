@@ -153,11 +153,14 @@ docker stop ir-server                                 # 优雅停止(会存档)
 
 ## 版本
 
-`latest` 跟随主分支。要固定版本可以用 commit tag:
+镜像按版本发布:**`latest` 指向最新发布的版本**(推送 `v*` tag 时更新,普通提交不发布)。
+要固定版本就用版本号 tag:
 
 ```bash
-docker pull 1768697959/interstellar-rift-server:sha-872d544
+docker pull 1768697959/interstellar-rift-server:1.1.1
 ```
+
+可用的 tag 见 [Docker Hub](https://hub.docker.com/r/1768697959/interstellar-rift-server/tags)。
 
 ## 说明
 

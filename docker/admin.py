@@ -899,6 +899,9 @@ class Handler(BaseHTTPRequestHandler):
         json_response(self, {"dir": cd, "files": files})
 
     def api_config_write(self, name):
+        if READONLY:
+            return json_response(
+                self, {"error": "read-only mode: this panel may not change config files"}, 403)
         cd = config_dir()
         if not cd:
             return json_response(self, {"error": "config dir not found"}, 404)
@@ -1093,6 +1096,9 @@ class Handler(BaseHTTPRequestHandler):
                              "groups": GROUP_ORDER})
 
     def api_server_put(self):
+        if READONLY:
+            return json_response(
+                self, {"error": "read-only mode: this panel may not change server settings"}, 403)
         cd, name = self._server_file()
         if not name:
             return json_response(self, {"error": "server_<id>.json not found"}, 404)
@@ -1196,6 +1202,9 @@ class Handler(BaseHTTPRequestHandler):
             })
 
     def api_steam_login(self):
+        if READONLY:
+            return json_response(
+                self, {"error": "read-only mode: this panel may not download or log in"}, 403)
         with JOB_LOCK:
             if JOB["state"] == "running":
                 return json_response(self, {"error": "a login is already running"}, 409)
@@ -1221,6 +1230,9 @@ class Handler(BaseHTTPRequestHandler):
         json_response(self, {"ok": True, "state": "running"})
 
     def api_steam_cancel(self):
+        if READONLY:
+            return json_response(
+                self, {"error": "read-only mode: this panel may not control a download"}, 403)
         with JOB_LOCK:
             proc = JOB.get("proc")
         if proc and proc.poll() is None:

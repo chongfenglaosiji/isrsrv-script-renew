@@ -128,7 +128,8 @@ jobs:
 
       - name: Smoke test
         run: |
-          chmod +x docker/tests/smoke.sh
+          # The script carries its executable bit in git; a missing bit should
+          # fail here rather than be papered over with a chmod.
           set +e
           ./docker/tests/smoke.sh "$IMAGE" 2>&1 | tee /tmp/smoke.log
           rc=${PIPESTATUS[0]}

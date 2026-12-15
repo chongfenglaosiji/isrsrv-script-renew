@@ -575,6 +575,9 @@ createApp({
           <br>当前排队 <b class="warn-t">{{ pendingConfig.length }} 项</b>:
           <span class="mono">{{ pendingConfig.slice(0, 4).join('、') }}{{ pendingConfig.length > 4 ? ' …' : '' }}</span>
         </template>
+        <template v-if="readonly">
+          <br><b class="warn-t">只读模式:这里只能查看,不能修改。</b>
+        </template>
       </p>
 
       <div class="groups">
@@ -610,7 +613,7 @@ createApp({
 
       <div class="savebar" v-if="pendingCount">
         <b class="warn-t">{{ pendingCount }} 项待保存</b>
-        <button class="btn primary" :disabled="server.saving" @click="saveServer">
+        <button class="btn primary" :disabled="readonly || server.saving" @click="saveServer">
           {{ server.saving ? '保存中…' : '保存改动' }}
         </button>
         <button class="btn" :disabled="server.saving" @click="resetPending">撤销</button>
@@ -630,10 +633,10 @@ createApp({
                  autocomplete="username" style="width:210px">
           <input type="password" v-model="steam.password" placeholder="密码"
                  autocomplete="current-password" style="width:210px">
-          <button class="btn primary" :disabled="steam.busy || jobRunning" @click="submitLogin">
+          <button class="btn primary" :disabled="readonly || steam.busy || jobRunning" @click="submitLogin">
             {{ steam.busy ? '提交中…' : '登录并下载' }}
           </button>
-          <button class="btn danger" :disabled="!jobRunning" @click="cancelLogin">取消</button>
+          <button class="btn danger" :disabled="readonly || !jobRunning" @click="cancelLogin">取消</button>
         </div>
         <p class="muted" style="margin:12px 0 0">
           点下按钮后<b>立刻去手机上的 Steam App 点「批准」</b> —— 等待窗口只有一分钟左右。
@@ -684,7 +687,7 @@ createApp({
         <select :value="cfgFiles.current" @change="pickConfig($event.target.value)">
           <option v-for="f in cfgFiles.list" :key="f.name" :value="f.name">{{ f.name }}</option>
         </select>
-        <button class="btn primary" :disabled="cfgFiles.saving" @click="saveConfigFile">
+        <button class="btn primary" :disabled="readonly || cfgFiles.saving" @click="saveConfigFile">
           {{ cfgFiles.saving ? '保存中…' : '保存(先备份原文件)' }}
         </button>
         <span class="bad-t" v-if="cfgFiles.error">{{ cfgFiles.error }}</span>
