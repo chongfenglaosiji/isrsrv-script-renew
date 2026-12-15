@@ -106,8 +106,9 @@ BACKUP_KEEP_COUNT=24      # 每天一份的节奏下保留最近一天
 日志页底部可以像终端一样敲命令(等同在 tmux 里输入):`help`、`save`、`listPlayers` 等。
 命令以**单个 argv 元素**传给 `tmux send-keys`,不经过 shell,引号和分号不会逃逸成宿主机命令。
 
-⚠️ 用 `ir-entrypoint.sh panel` 起的面板是**只读模式**(`PANEL_READONLY=1`),控制和重启返回
-403。因为这种面板常和运行中的服务器共用卷和 tmux socket —— 能控制它并不是"看日志"该有的结果。
+⚠️ 用 `ir-entrypoint.sh panel` 起的面板是**只读模式**(`PANEL_READONLY=1`):控制台、重启、
+改配置文件、改服务器设置、Steam 登录/下载一律返回 403,界面上对应按钮也禁用。因为这种面板
+常和运行中的服务器共用卷和 tmux socket —— 能控制它并不是"看日志"该有的结果。
 
 ### 服务器配置页签
 
